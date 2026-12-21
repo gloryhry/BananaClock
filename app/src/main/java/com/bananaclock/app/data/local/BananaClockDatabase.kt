@@ -1,0 +1,39 @@
+package com.bananaclock.app.data.local
+
+import androidx.room.Database
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.room.RoomDatabase
+import com.bananaclock.app.data.local.dao.*
+import com.bananaclock.app.data.local.entity.*
+
+@Database(
+    entities = [TodoCollectionEntity::class, TodoItemEntity::class, SubTodoItemEntity::class, FocusRecordEntity::class,
+        LockScheduleEntity::class, FuturePlanEntity::class, SleepCheckinEntity::class, AchievementUnlockEntity::class,
+        StudyRoomEntity::class, StudyRoomMemberEntity::class, CustomMediaAssetEntity::class],
+    version = 2, exportSchema = true,
+)
+abstract class BananaClockDatabase : RoomDatabase() {
+    abstract fun todoCollectionDao(): TodoCollectionDao
+    abstract fun todoItemDao(): TodoItemDao
+    abstract fun subTodoDao(): SubTodoDao
+    abstract fun focusRecordDao(): FocusRecordDao
+    abstract fun lockScheduleDao(): LockScheduleDao
+    abstract fun futurePlanDao(): FuturePlanDao
+    abstract fun sleepCheckinDao(): SleepCheckinDao
+    abstract fun achievementDao(): AchievementDao
+    abstract fun studyRoomDao(): StudyRoomDao
+    abstract fun studyRoomMemberDao(): StudyRoomMemberDao
+    abstract fun customMediaDao(): CustomMediaDao
+}
+
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE todo_items ADD COLUMN targetPomodoros INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE todo_items ADD COLUMN completedPomodoros INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE future_plans ADD COLUMN entryType TEXT NOT NULL DEFAULT 'COUNTDOWN'")
+        db.execSQL("ALTER TABLE future_plans ADD COLUMN letterContent TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE future_plans ADD COLUMN paperStyle TEXT NOT NULL DEFAULT 'warm'")
+        db.execSQL("ALTER TABLE future_plans ADD COLUMN openedAtMillis INTEGER")
+    }
+}

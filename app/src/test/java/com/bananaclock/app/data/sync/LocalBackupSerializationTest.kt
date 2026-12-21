@@ -1,0 +1,35 @@
+package com.bananaclock.app.data.sync
+
+import com.bananaclock.app.data.local.entity.FuturePlanEntity
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalBackupSerializationTest {
+    private val json = Json { encodeDefaults = true }
+    @Test fun snapshotRoundTripsWithDefaults() {
+        val snapshot = SyncSnapshot(futurePlans = listOf(FuturePlanEntity(id = "1", title = "考试", targetEpochDay = 100)))
+        val restored = json.decodeFromString<SyncSnapshot>(json.encodeToString(snapshot))
+        assertEquals(snapshot.schemaVersion, restored.schemaVersion)
+        assertEquals("考试", restored.futurePlans.single().title)
+        assertTrue(restored.todos.isEmpty())
+    }
+
+    @Test fun v1JsonUsesDefaultsAndRoundTripsNewFields() {
+        val legacy = """{"schemaVersion":1,"todos":[{"id":"a","title":"阅读"}],
+            "futurePlans":[{"id":"b","title":"考试","targetEpochDay":9876}]}"""
+        val snapshot = json.decodeFromString<SyncSnapshot>(legacy)
+        val task = snapshot.todos.single()
+        val plan = snapshot.futurePlans.single()
+        assertEquals(1, task.targetPomodoros)
+        assertEquals(0, task.completedPomodoros)
+        assertEquals("COUNTDOWN", plan.entryType)
+        assertEquals("", plan.letterContent)
+        assertEquals("warm", plan.paperStyle)
+        assertEquals(null, plan.openedAtMillis)
+        val updated = snapshot.copy(todos = listOf(task.copy(targetPomodoros = 4, completedPomodoros = 2)),
+            futurePlans = listOf(plan.copy(entryType = "LETTER", letterContent = "未来的我", paperStyle = "mint", openedAtMillis = 10L)))
+        assertEquals(updated, json.decodeFromString<SyncSnapshot>(json.encodeToString(updated)))
+    }
+}
