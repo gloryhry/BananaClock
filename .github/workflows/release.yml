@@ -1,0 +1,147 @@
+name: Build & Release APKs
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '手动构建版本号（例如 1.0.0 或 1.0.0-beta.1）'
+        required: false
+        default: '1.0.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Multi-ABI Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+          fi
+
+      - name: Resolve version metadata
+        id: version
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="$GITHUB_REF_NAME"
+            VERSION_NAME="${TAG_NAME#v}"
+          else
+            RAW_VERSION="${INPUT_VERSION_NAME:-1.0.0}"
+            VERSION_NAME="${RAW_VERSION#v}"
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          BASE_VERSION="${VERSION_NAME%%-*}"
+          if [[ "$BASE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+            if (( VERSION_CODE < 1 )); then
+              VERSION_CODE=1
+            fi
+          else
+            echo "::error::Invalid version format: $VERSION_NAME (expected X.Y.Z or X.Y.Z-prerelease)"
+            exit 1
+          fi
+          {
+            echo "tag_name=$TAG_NAME"
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG_NAME versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+
+      - name: Configure release signing keystore
+        id: signing
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$SIGNING_KEYSTORE_BASE64" && -n "$SIGNING_STORE_PASSWORD" && -n "$SIGNING_KEY_ALIAS" && -n "$SIGNING_KEY_PASSWORD" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            echo "store_file=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "Using custom release signing keystore."
+          else
+            echo "store_file=" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signing secrets are incomplete or not configured; falling back to debug signing."
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build multi-ABI release APKs
+        env:
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          SIGNING_STORE_FILE: ${{ steps.signing.outputs.store_file }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PappVersionName="$APP_VERSION_NAME" -PappVersionCode="$APP_VERSION_CODE"
+
+      - name: Collect APKs and generate checksums
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          rm -rf release-apks
+          mkdir -p release-apks
+          for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+            SRC="app/build/outputs/apk/release/app-${abi}-release.apk"
+            if [[ ! -f "$SRC" ]]; then
+              echo "::error::Expected APK not found: $SRC"
+              exit 1
+            fi
+            cp "$SRC" "release-apks/BananaClock-${TAG_NAME}-${abi}.apk"
+          done
+          (cd release-apks && sha256sum ./*.apk > SHA256SUMS.txt)
+          ls -lh release-apks
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BananaClock-${{ steps.version.outputs.tag_name }}-apks
+          path: release-apks/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: BananaClock ${{ steps.version.outputs.tag_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.version.outputs.tag_name, '-') }}
+          files: release-apks/*
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"

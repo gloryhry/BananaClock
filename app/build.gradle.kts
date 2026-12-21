@@ -7,6 +7,21 @@ plugins {
     alias(libs.plugins.hilt.android)
 }
 
+fun signingValue(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+
+val appVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+val appVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
+val releaseStoreFile = signingValue("SIGNING_STORE_FILE")
+val releaseStorePassword = signingValue("SIGNING_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("SIGNING_KEY_ALIAS")
+val releaseKeyPassword = signingValue("SIGNING_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.bananaclock.app"
     compileSdk = 36
@@ -15,9 +30,36 @@ android {
         applicationId = "com.bananaclock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            isUniversalApk = true
+        }
     }
 
     buildFeatures { compose = true; buildConfig = true }
