@@ -1,6 +1,8 @@
 package com.bananaclock.app.data.sync
 
 import com.bananaclock.app.data.local.entity.FuturePlanEntity
+import com.bananaclock.app.data.local.entity.SubTodoItemEntity
+import com.bananaclock.app.data.local.entity.TodoItemEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +22,20 @@ class SyncMergerTest {
     @Test fun nonConflictingRowsAreRetained() {
         val merged = SyncMerger.merge(SyncSnapshot(futurePlans = listOf(item("a", 1))), SyncSnapshot(futurePlans = listOf(item("b", 1))))
         assertEquals(setOf("a", "b"), merged.futurePlans.map { it.id }.toSet())
+    }
+
+    @Test fun mergedActiveChildrenDetermineParentStatusWithoutOverwritingVersion() {
+        val parent = TodoItemEntity(id = "p", title = "复习", updatedAt = 10)
+        val child = SubTodoItemEntity(id = "a", todoId = "p", title = "听力", updatedAt = 11)
+        val removed = child.copy(id = "b", isDeleted = true, updatedAt = 30)
+        val local = SyncSnapshot(todos = listOf(parent), subtodos = listOf(child, removed))
+        val remote = SyncSnapshot(subtodos = listOf(child.copy(isCompleted = true, updatedAt = 20)))
+        val done = SyncMerger.merge(local, remote)
+        assertEquals(parent.copy(isCompleted = true, completedAt = 20), done.todos.single())
+        assertEquals(done.todos, SyncMerger.merge(remote, local).todos)
+        val reopened = SyncMerger.merge(done, SyncSnapshot(subtodos = listOf(child.copy(updatedAt = 25))))
+        assertEquals(parent, reopened.todos.single())
+        assertEquals(reopened.todos, SyncMerger.merge(reopened, remote).todos)
     }
 
     @Test fun latestLetterAndPomodoroCountersSurviveMerge() {

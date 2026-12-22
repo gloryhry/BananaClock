@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import com.bananaclock.app.MainActivity
 import com.bananaclock.app.core.model.TimerPhase
+import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
 import com.bananaclock.app.data.preferences.UserSettings
 import com.bananaclock.app.feature.lock.LockScreen
@@ -33,7 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.model.TimerState
 import com.bananaclock.app.core.theme.BananaTheme
-import com.bananaclock.app.data.local.entity.TodoItemEntity
+import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.feature.focus.FocusScreen
 import com.bananaclock.app.feature.focus.clockText
 import com.bananaclock.app.feature.plan.PlanScreen
@@ -53,15 +54,15 @@ private enum class Destination(val tab: TomatoTab) {
 }
 
 private sealed interface FocusLaunchRequest {
-    data class Task(val task: TodoItemEntity) : FocusLaunchRequest
-    data class TaskById(val taskId: String) : FocusLaunchRequest
-    data class Chain(val tasks: List<TodoItemEntity>) : FocusLaunchRequest
+    data class Target(val target: FocusTarget) : FocusLaunchRequest
+    data class Chain(val targets: List<FocusTarget>) : FocusLaunchRequest
     data class Free(val minutes: Int) : FocusLaunchRequest
     data object Resume : FocusLaunchRequest
 }
 
 @Composable
-fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?, todos: TodoItemDao, onConsumed: () -> Unit) {
+fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?, todos: TodoItemDao,
+                   subTodos: SubTodoDao, onConsumed: () -> Unit) {
     val timer by FocusTimerRuntime.state.collectAsStateWithLifecycle()
     val tabs = Destination.entries.filter {
         when (it) {
@@ -83,17 +84,26 @@ fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?
         isFlipClockOpen = false
         isFocusOpen = true
     }
-    val start: (TodoItemEntity) -> Unit = { showFocus(FocusLaunchRequest.Task(it)) }
+    val start: (FocusTarget) -> Unit = { showFocus(FocusLaunchRequest.Target(it)) }
+    val startChain: (List<FocusTarget>) -> Unit = { targets ->
+        if (targets.isNotEmpty()) showFocus(FocusLaunchRequest.Chain(targets))
+    }
     val quick: (Int) -> Unit = { showFocus(FocusLaunchRequest.Free(it)) }
     val study: () -> Unit = { quick(settings.defaultFocusMinutes) }
     val flip: (Boolean) -> Unit = { isFlipClockOpen = it }
     LaunchedEffect(shortcut) {
         val intent = shortcut ?: return@LaunchedEffect
         val target = intent.getStringExtra(MainActivity.EXTRA_OPEN_TAB)?.uppercase()
-        val task = intent.getStringExtra(MainActivity.EXTRA_START_TODO_ID)?.let { FocusLaunchRequest.TaskById(it) }
+        val taskId = intent.getStringExtra(MainActivity.EXTRA_START_TODO_ID)
+        val subId = intent.getStringExtra(MainActivity.EXTRA_START_SUB_TODO_ID)
         val minutes = intent.getIntExtra(MainActivity.EXTRA_QUICK_FOCUS, 0)
         when {
-            task != null -> todos.getById(task.taskId)?.takeUnless { it.isCompleted }?.let(start)
+            taskId != null -> todos.getById(taskId)?.takeUnless { it.isCompleted }?.let { task ->
+                if (subId == null) start(FocusTarget(task))
+                else subTodos.getById(subId)?.takeIf { it.todoId == task.id && !it.isCompleted }?.let { child ->
+                    start(FocusTarget(task, child))
+                }
+            }
             minutes in 1..180 -> quick(minutes)
             target == "FOCUS" && timer.active -> showFocus(FocusLaunchRequest.Resume)
             target != null -> Destination.entries.firstOrNull { it.name == target }?.let {
@@ -110,10 +120,9 @@ fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 holder.SaveableStateProvider(selected.name) {
                     when (selected) {
-                        Destination.TODO -> TodoScreen(onStartFocus = start, onQuickFocus = quick, onOpenLock = { showLock = true })
-                        Destination.COLLECTION -> TodoCollectionScreen(onStartFocus = start, onStartChain = { tasks ->
-                            if (tasks.isNotEmpty()) showFocus(FocusLaunchRequest.Chain(tasks))
-                        })
+                        Destination.TODO -> TodoScreen(onStartFocus = start, onStartChain = startChain,
+                            onQuickFocus = quick, onOpenLock = { showLock = true })
+                        Destination.COLLECTION -> TodoCollectionScreen(onStartFocus = start, onStartChain = startChain)
                         Destination.STATS -> StatsScreen()
                         Destination.PLAN -> PlanScreen()
                         Destination.STUDY -> StudyRoomScreen(onStartFocus = study)
@@ -132,8 +141,8 @@ fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?
         }
         AnimatedVisibility(isFocusOpen, enter = fadeIn() + slideInVertically { it / 6 }, exit = fadeOut()) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-                FocusScreen(initialTask = (focusRequest as? FocusLaunchRequest.Task)?.task,
-                    initialChain = (focusRequest as? FocusLaunchRequest.Chain)?.tasks.orEmpty(),
+                FocusScreen(initialTarget = (focusRequest as? FocusLaunchRequest.Target)?.target,
+                    initialChain = (focusRequest as? FocusLaunchRequest.Chain)?.targets.orEmpty(),
                     quickFreeMinutes = (focusRequest as? FocusLaunchRequest.Free)?.minutes,
                     onMinimize = { isFocusOpen = false }, onOpenFlipClock = { isFlipClockOpen = true },
                     onFinished = { isFocusOpen = false; isFlipClockOpen = false })

@@ -8,10 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.bananaclock.app.core.designsystem.TomatoQuotes
 import com.bananaclock.app.core.media.CustomAudioTrackPlayer
 import com.bananaclock.app.core.media.ProceduralNoiseEngine
+import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.data.local.dao.CustomMediaDao
-import com.bananaclock.app.data.local.entity.TodoItemEntity
+import com.bananaclock.app.data.local.dao.SubTodoDao
+import com.bananaclock.app.data.local.entity.SubTodoItemEntity
+import com.bananaclock.app.data.repository.TodoRepository
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
 import com.bananaclock.app.feature.lock.LockPermissionHelper
@@ -30,6 +33,8 @@ import kotlinx.coroutines.launch
 class FocusTimerViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     media: CustomMediaDao,
+    subTodos: SubTodoDao,
+    private val todoRepository: TodoRepository,
     private val preferences: UserPreferencesDataStore,
     private val lockPolicy: LockPolicyStore,
 ) : ViewModel() {
@@ -37,6 +42,22 @@ class FocusTimerViewModel @Inject constructor(
     val lockActive = FocusLockService.active
     private val sharing = SharingStarted.WhileSubscribed(5000)
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
+    val summarySubTodo: StateFlow<SubTodoItemEntity?> = combine(
+        state.map { it.completedSummary }.distinctUntilChanged(), subTodos.observeAllActive(),
+    ) { summary, rows ->
+        if (summary?.subTodoId == null) null else rows.firstOrNull {
+            it.id == summary.subTodoId && it.todoId == summary.todoId
+        }
+    }.stateIn(viewModelScope, sharing, null)
+
+    fun toggleSummarySubTodo() {
+        val summary = state.value.completedSummary ?: return
+        val sub = summarySubTodo.value ?: return
+        if (sub.id == summary.subTodoId && sub.todoId == summary.todoId) {
+            viewModelScope.launch { todoRepository.toggleSubTodo(sub) }
+        }
+    }
+
     val studyMotto = settings.map { it.studyMotto }.stateIn(viewModelScope, sharing, "")
     private val assets = media.observeAll().stateIn(viewModelScope, sharing, emptyList())
     val customImages = assets.map { rows -> rows.filter { it.type == "IMAGE" } }.stateIn(viewModelScope, sharing, emptyList())
@@ -76,9 +97,12 @@ class FocusTimerViewModel @Inject constructor(
         context.startService(intent(action).putExtra(FocusTimerService.EXTRA_SESSION, session.startedAtMillis).apply(extras))
     }
 
-    fun start(task: TodoItemEntity) {
-        if (state.value.active || task.isCompleted) return
-        FocusTimerService.start(context, intent(FocusTimerService.ACTION_START).putExtra(FocusTimerService.EXTRA_TASK_ID, task.id))
+    fun start(target: FocusTarget) {
+        if (state.value.active || target.task.isCompleted || target.subTodo?.isCompleted == true) return
+        FocusTimerService.start(context, intent(FocusTimerService.ACTION_START).apply {
+            putExtra(FocusTimerService.EXTRA_TASK_ID, target.task.id)
+            target.subTodo?.let { putExtra(FocusTimerService.EXTRA_SUB_TODO_ID, it.id) }
+        })
     }
 
     fun startFreeFocus(title: String = "自由专注", mode: String = "COUNTDOWN", minutes: Int = 25) {
@@ -90,11 +114,12 @@ class FocusTimerViewModel @Inject constructor(
         })
     }
 
-    fun startChain(tasks: List<TodoItemEntity>) {
-        val ids = tasks.filterNot { it.isCompleted || it.isDeleted }.map { it.id }
-        if (state.value.active || ids.isEmpty()) return
-        FocusTimerService.start(context, intent(FocusTimerService.ACTION_START_CHAIN)
-            .putStringArrayListExtra(FocusTimerService.EXTRA_CHAIN_IDS, ArrayList(ids)))
+    fun startChain(targets: List<FocusTarget>) {
+        if (state.value.active || targets.isEmpty()) return
+        FocusTimerService.start(context, intent(FocusTimerService.ACTION_START_CHAIN).apply {
+            putStringArrayListExtra(FocusTimerService.EXTRA_CHAIN_IDS, ArrayList(targets.map { it.task.id }))
+            putStringArrayListExtra(FocusTimerService.EXTRA_CHAIN_SUB_IDS, ArrayList(targets.map { it.subTodo?.id.orEmpty() }))
+        })
     }
 
     fun pauseOrResume() = send(if (state.value.running) FocusTimerService.ACTION_PAUSE else FocusTimerService.ACTION_RESUME)

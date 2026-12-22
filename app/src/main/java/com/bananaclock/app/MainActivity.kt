@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.theme.BananaClockTheme
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.data.local.dao.CustomMediaDao
+import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var preferences: UserPreferencesDataStore
     @Inject lateinit var media: CustomMediaDao
     @Inject lateinit var todos: TodoItemDao
+    @Inject lateinit var subTodos: SubTodoDao
     private var shortcut by mutableStateOf<Intent?>(null)
 
     override fun onNewIntent(intent: Intent) {
@@ -53,7 +55,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val background = assets.firstOrNull { it.type == "IMAGE" && "custom:${it.id}" == settings.homeWallpaperPreset }
-                BananaClockApp(settings, background?.localFilePath, shortcut, todos, onConsumed = { shortcut = null })
+                BananaClockApp(settings, background?.localFilePath, shortcut, todos, subTodos, onConsumed = { shortcut = null })
             }
         }
     }
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_QUICK_FOCUS = "quick_focus"
         const val EXTRA_START_TODO_ID = "start_todo_id"
+        const val EXTRA_START_SUB_TODO_ID = "start_sub_todo_id"
         const val EXTRA_OPEN_TAB = "open_tab"
     }
 }

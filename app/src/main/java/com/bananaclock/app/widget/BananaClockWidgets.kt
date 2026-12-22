@@ -207,17 +207,21 @@ internal object TodoListWidget : BananaWidget<WidgetTodos>("TODO") {
                     data.rows.forEach { task ->
                         item {
                             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
+                                val parent = CompleteTodoAction.TodoId to task.todoId
+                                val params = if (task.subTodoId == null) actionParametersOf(parent) else
+                                    actionParametersOf(parent, CompleteTodoAction.SubTodoId to task.subTodoId)
                                 CheckBox(
                                     checked = false,
-                                    onCheckedChange = actionRunCallback<CompleteTodoAction>(
-                                        actionParametersOf(CompleteTodoAction.TodoId to task.id),
-                                    ),
+                                    onCheckedChange = actionRunCallback<CompleteTodoAction>(params),
                                     text = task.title,
                                     maxLines = 1,
                                     style = TextStyle(color = ColorProvider(c.textPrimary), fontSize = 14.sp),
                                     modifier = GlanceModifier.defaultWeight().height(48.dp),
                                 )
-                                val start = shortcut(context) { putExtra(MainActivity.EXTRA_START_TODO_ID, task.id) }
+                                val start = shortcut(context) {
+                                    putExtra(MainActivity.EXTRA_START_TODO_ID, task.todoId)
+                                    task.subTodoId?.let { putExtra(MainActivity.EXTRA_START_SUB_TODO_ID, it) }
+                                }
                                 Box(
                                     GlanceModifier.size(48.dp).clickable(start).semantics {
                                         contentDescription = "开始专注：${task.title}"

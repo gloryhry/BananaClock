@@ -41,12 +41,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.model.FocusCompletionSummary
+import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimerState
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
-import com.bananaclock.app.data.local.entity.TodoItemEntity
 import com.bananaclock.app.feature.lock.LockPermissionHelper
 import java.io.File
 import java.util.Locale
@@ -79,12 +79,12 @@ private fun durationText(seconds: Long) = buildString {
 
 @Composable
 fun FocusScreen(
-    initialTask: TodoItemEntity? = null,
+    initialTarget: FocusTarget? = null,
     quickFreeMinutes: Int? = null,
     onMinimize: () -> Unit,
     onOpenFlipClock: () -> Unit,
     onFinished: () -> Unit,
-    initialChain: List<TodoItemEntity> = emptyList(),
+    initialChain: List<FocusTarget> = emptyList(),
     viewModel: FocusTimerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -100,7 +100,7 @@ fun FocusScreen(
             requestConsumed = true
             when {
                 initialChain.isNotEmpty() -> viewModel.startChain(initialChain)
-                initialTask != null -> viewModel.start(initialTask)
+                initialTarget != null -> viewModel.start(initialTarget)
                 quickFreeMinutes != null -> viewModel.startFreeFocus(minutes = quickFreeMinutes)
                 else -> { finished(); return@LaunchedEffect }
             }
@@ -507,7 +507,7 @@ private fun BreakScreen(state: TimerState, viewModel: FocusTimerViewModel, onMin
                         Text("休息一下", style = MaterialTheme.typography.headlineMedium)
                         Text("放松肩颈，抬头看看远处。", color = Color.White.copy(.9f))
                         TimerFace(state, "RING", Modifier.size(diameter))
-                        Text(if (next == null) "刚刚完成 · ${state.taskTitle}" else "下一项 · ${next.title}",
+                        Text(if (next == null) "刚刚完成 · ${state.taskTitle}" else "下一项 · ${next.displayTitle}",
                             Modifier.padding(horizontal = 12.dp), fontSize = 15.sp, maxLines = 2,
                             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
@@ -555,6 +555,21 @@ internal fun FocusCompletionScreen(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("专注心得", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                             NoteField(state.liveNote) { viewModel.updateNote(it) }
+                        }
+                    }
+                    if (summary.subTodoId != null) {
+                        val current by viewModel.summarySubTodo.collectAsStateWithLifecycle()
+                        current?.takeIf { it.id == summary.subTodoId && it.todoId == summary.todoId }?.let { child ->
+                            TomatoSurfaceCard(onClick = viewModel::toggleSummarySubTodo) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                                        Text(if (child.isCompleted) "子任务已完成" else "标记子任务完成", fontWeight = FontWeight.Medium)
+                                        Text(child.title, color = c.textSecondary, fontSize = 14.sp)
+                                    }
+                                    Checkbox(checked = child.isCompleted, onCheckedChange = { viewModel.toggleSummarySubTodo() })
+                                }
+                            }
                         }
                     }
                     if (summary.hasNextInChain) {

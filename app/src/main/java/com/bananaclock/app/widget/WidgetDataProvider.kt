@@ -14,8 +14,10 @@ import androidx.work.WorkerParameters
 import com.bananaclock.app.core.designsystem.TomatoColors
 import com.bananaclock.app.core.designsystem.TomatoThemePresets
 import com.bananaclock.app.core.util.FocusDayCalculator
+import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.data.local.dao.FocusRecordDao
 import com.bananaclock.app.data.local.dao.FuturePlanDao
+import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.repository.TodoRepository
@@ -36,6 +38,7 @@ import kotlinx.coroutines.sync.withLock
 internal interface WidgetEntryPoint {
     fun widgetPreferences(): UserPreferencesDataStore
     fun widgetTodos(): TodoItemDao
+    fun widgetSubTodos(): SubTodoDao
     fun widgetTodoRepository(): TodoRepository
     fun widgetPlans(): FuturePlanDao
     fun widgetRecords(): FocusRecordDao
@@ -48,7 +51,7 @@ internal data class WidgetSettings(
     val cutoffMinutes: Int,
 )
 
-internal data class WidgetTodo(val id: String, val title: String)
+internal data class WidgetTodo(val todoId: String, val subTodoId: String?, val title: String)
 internal data class WidgetTodos(val rows: List<WidgetTodo>, val pending: Int)
 internal data class WidgetCountdown(val title: String, val target: LocalDate, val daysLeft: Long)
 internal enum class WidgetPeriod { TODAY, WEEK, MONTH }
@@ -89,16 +92,22 @@ internal class WidgetDataProvider(context: Context) {
     suspend fun todos(): WidgetTodos {
         // The DAO orders pinned items first, then manual position and last edit.
         val tasks = entry.widgetTodos().getActiveTodosSnapshot()
-        val pending = tasks.count { !it.isCompleted }
-        val rows = tasks.asSequence().filterNot { it.isCompleted }.take(5)
-            .map { WidgetTodo(it.id, it.title) }.toList()
-        return WidgetTodos(rows, pending)
+        val children = entry.widgetSubTodos().getActiveSubTodosSnapshot().groupBy { it.todoId }
+        val targets = expandPendingFocusTargets(tasks, children)
+        val rows = targets.take(5).map { WidgetTodo(it.task.id, it.subTodo?.id, it.displayTitle) }
+        return WidgetTodos(rows, targets.size)
     }
 
-    suspend fun complete(id: String) {
-        // A second tap or an old launcher row must never undo a completion from the app.
-        val item = entry.widgetTodos().getById(id) ?: return
-        if (!item.isCompleted) entry.widgetTodoRepository().toggle(item)
+    suspend fun complete(todoId: String, subTodoId: String?) {
+        if (subTodoId != null) {
+            entry.widgetTodoRepository().completeSubTodo(todoId, subTodoId)
+            return
+        }
+        // A stale standalone row must not silently check off a new checklist.
+        val item = entry.widgetTodos().getById(todoId) ?: return
+        if (!item.isCompleted && entry.widgetSubTodos().getActiveForTodo(todoId).isEmpty()) {
+            entry.widgetTodoRepository().toggle(item)
+        }
     }
 
     suspend fun countdown(): WidgetCountdown? {
@@ -173,7 +182,7 @@ class CompleteTodoAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val id = parameters[TodoId] ?: return
         try {
-            completionLock.withLock { WidgetDataProvider(context).complete(id) }
+            completionLock.withLock { WidgetDataProvider(context).complete(id, parameters[SubTodoId]) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -186,5 +195,6 @@ class CompleteTodoAction : ActionCallback {
     companion object {
         private val completionLock = Mutex()
         internal val TodoId = ActionParameters.Key<String>("todo_id")
+        internal val SubTodoId = ActionParameters.Key<String>("sub_todo_id")
     }
 }

@@ -16,6 +16,19 @@ class LocalBackupSerializationTest {
         assertTrue(restored.todos.isEmpty())
     }
 
+    @Test fun legacyFocusRecordsAndSubtaskSnapshotsRoundTripTogether() {
+        val legacy = """{"schemaVersion":1,"focusRecords":[{"id":"old","todoId":"p","todoTitleSnapshot":"英语",
+            "startTimeMillis":1000,"endTimeMillis":61000,"plannedDurationSec":60,"actualDurationSec":60,
+            "focusDayEpochDay":0}]}"""
+        val snapshot = json.decodeFromString<SyncSnapshot>(legacy)
+        val old = snapshot.focusRecords.single()
+        assertEquals(null, old.subTodoId)
+        assertEquals(null, old.subTodoTitleSnapshot)
+        val child = old.copy(id = "new", subTodoId = "s", subTodoTitleSnapshot = "听力")
+        val combined = snapshot.copy(focusRecords = listOf(old, child))
+        assertEquals(combined, json.decodeFromString<SyncSnapshot>(json.encodeToString(combined)))
+    }
+
     @Test fun v1JsonUsesDefaultsAndRoundTripsNewFields() {
         val legacy = """{"schemaVersion":1,"todos":[{"id":"a","title":"阅读"}],
             "futurePlans":[{"id":"b","title":"考试","targetEpochDay":9876}]}"""

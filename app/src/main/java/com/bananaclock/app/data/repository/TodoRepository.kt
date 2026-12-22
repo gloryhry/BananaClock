@@ -118,25 +118,50 @@ class TodoRepository @Inject constructor(
                 updatedAt = now,
             )
             todos.upsert(saved)
-            if (children != null) syncChildren(item.id, children, now)
+            if (children != null) {
+                syncChildren(item.id, children, now)
+                reconcileParentCompletion(saved, now)
+            }
         }
     }
 
-    suspend fun toggle(item: TodoItemEntity) = changeTask(item.id) { current, now ->
-        current ?: return@changeTask
-        val done = !current.isCompleted
+    private fun TodoItemEntity.withCompletion(done: Boolean, now: Long): TodoItemEntity {
         val streak = when {
-            current.type != "HABIT" -> current.streakCount
-            done -> current.streakCount + 1
-            else -> (current.streakCount - 1).coerceAtLeast(0)
+            type != "HABIT" -> streakCount
+            done -> streakCount + 1
+            else -> (streakCount - 1).coerceAtLeast(0)
         }
-        todos.upsert(current.copy(
+        return copy(
             isCompleted = done,
             completedAt = if (done) now else null,
             streakCount = streak,
-            bestStreakCount = if (current.type == "HABIT") maxOf(current.bestStreakCount, streak) else current.bestStreakCount,
+            bestStreakCount = if (type == "HABIT") maxOf(bestStreakCount, streak) else bestStreakCount,
             updatedAt = now,
-        ))
+        )
+    }
+
+    private suspend fun reconcileParentCompletion(parent: TodoItemEntity, now: Long) {
+        val active = children.getActiveForTodo(parent.id)
+        if (active.isEmpty()) return
+        val done = active.all { it.isCompleted }
+        if (parent.isCompleted != done) todos.upsert(parent.withCompletion(done, now))
+    }
+
+    suspend fun toggle(item: TodoItemEntity) = changeTask(item.id) { current, now ->
+        if (current == null || current.isCompleted != item.isCompleted) return@changeTask
+        if (children.getActiveForTodo(current.id).isNotEmpty()) return@changeTask
+        todos.upsert(current.withCompletion(!current.isCompleted, now))
+    }
+
+    suspend fun toggleWithChildren(item: TodoItemEntity, confirmedChildIds: Set<String>) = changeTask(item.id) { current, now ->
+        if (current == null || current.isCompleted != item.isCompleted) return@changeTask
+        val active = children.getActiveForTodo(current.id)
+        // A sync or an edit may have replaced the checklist since confirmation.
+        if (active.isEmpty() || active.map { it.id }.toSet() != confirmedChildIds) return@changeTask
+        val done = !current.isCompleted
+        val changed = active.filter { it.isCompleted != done }
+        if (changed.isNotEmpty()) children.upsertAll(changed.map { it.copy(isCompleted = done, updatedAt = now) })
+        todos.upsert(current.withCompletion(done, now))
     }
 
     suspend fun togglePin(item: TodoItemEntity) = changeTask(item.id) { current, now ->
@@ -213,14 +238,22 @@ class TodoRepository @Inject constructor(
         if (old != null) children.softDelete(old.id, now)
     }
 
-    private suspend fun changeChild(item: SubTodoItemEntity, action: suspend (SubTodoItemEntity?, Long) -> Unit) {
-        database.withTransaction {
-            if (todos.getById(item.todoId) == null) return@withTransaction
+    private suspend fun changeChild(item: SubTodoItemEntity, action: suspend (SubTodoItemEntity?, Long) -> Unit) =
+        changeTask(item.todoId) { parent, now ->
+            parent ?: return@changeTask
+            // A stale editor must not turn a deleted child back into a new one.
             val old = children.getAllRaw().firstOrNull { it.id == item.id }
-            if (old != null && (old.todoId != item.todoId || old.isDeleted)) return@withTransaction
-            action(old, System.currentTimeMillis())
+            if (old != null && (old.todoId != parent.id || old.isDeleted)) return@changeTask
+            action(old, now)
+            reconcileParentCompletion(parent, now)
         }
-        refreshWidgets()
+
+    suspend fun completeSubTodo(todoId: String, subTodoId: String) = changeTask(todoId) { parent, now ->
+        parent ?: return@changeTask
+        val child = children.getById(subTodoId) ?: return@changeTask
+        if (child.todoId != parent.id) return@changeTask
+        if (!child.isCompleted) children.upsert(child.copy(isCompleted = true, updatedAt = now))
+        reconcileParentCompletion(parent, now)
     }
 
     suspend fun saveCollection(collection: TodoCollectionEntity) {

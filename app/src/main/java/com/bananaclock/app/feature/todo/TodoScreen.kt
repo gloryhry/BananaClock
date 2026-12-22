@@ -53,7 +53,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.bananaclock.app.core.designsystem.*
+import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.theme.BananaTheme
+import com.bananaclock.app.core.util.countTaskUnits
+import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.core.util.RepeatRuleCalculator
 import com.bananaclock.app.data.local.entity.*
 import com.bananaclock.app.feature.lock.LockPermissionHelper
@@ -82,12 +85,15 @@ internal inline fun <reified T> rememberTodoDraft(initial: T): MutableState<T> {
 @Composable
 fun TodoScreen(
     modifier: Modifier = Modifier,
-    onStartFocus: (TodoItemEntity) -> Unit,
+    onStartFocus: (FocusTarget) -> Unit,
+    onStartChain: (List<FocusTarget>) -> Unit,
     onQuickFocus: (Int) -> Unit,
     onOpenLock: () -> Unit,
     viewModel: TodoViewModel = hiltViewModel(),
 ) {
     val tasks by viewModel.items.collectAsStateWithLifecycle()
+    val children by viewModel.subTodosMap.collectAsStateWithLifecycle()
+    val pendingUnits = remember(tasks, children) { countTaskUnits(tasks, children).pending }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val pinned by viewModel.pinnedCountdown.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableIntStateOf(0) }
@@ -101,8 +107,8 @@ fun TodoScreen(
         }
     }
     Column(modifier.fillMaxSize()) {
-        TodoList(visible, null, viewModel, onStartFocus, completedOnly = filter == 4) { add ->
-            TomatoHeaderBar("待办", "今天 · ${tasks.count { !it.isCompleted }} 项待完成") {
+        TodoList(visible, null, viewModel, onStartFocus, onStartChain, completedOnly = filter == 4) { add ->
+            TomatoHeaderBar("待办", "今天 · $pendingUnits 项待完成") {
                 TomatoIcon(Icons.Rounded.Lock, "快速锁机", onOpenLock)
                 TodoViewMenu(viewModel)
                 TomatoIcon(Icons.Rounded.Timer, "自由专注 ${settings.defaultFocusMinutes} 分钟") {
@@ -165,7 +171,8 @@ internal fun ColumnScope.TodoList(
     tasks: List<TodoItemEntity>,
     collectionId: String?,
     viewModel: TodoViewModel,
-    start: (TodoItemEntity) -> Unit,
+    start: (FocusTarget) -> Unit,
+    startChain: (List<FocusTarget>) -> Unit,
     completedOnly: Boolean = false,
     header: @Composable (() -> Unit) -> Unit,
 ) {
@@ -176,6 +183,15 @@ internal fun ColumnScope.TodoList(
     val photos = remember(images) { images.associateBy { "custom:${it.id}" } }
     val names = remember(collections) { collections.associate { it.id to it.name } }
     val (completed, pending) = remember(tasks) { tasks.partition { it.isCompleted } }
+    val completedUnits = remember(completed, children) { countTaskUnits(completed, children).completed }
+    var focusPickerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var batchToggleId by rememberSaveable { mutableStateOf<String?>(null) }
+    fun requestStart(task: TodoItemEntity) {
+        if (children[task.id].isNullOrEmpty()) start(FocusTarget(task)) else focusPickerId = task.id
+    }
+    fun requestToggle(task: TodoItemEntity) {
+        if (children[task.id].isNullOrEmpty()) viewModel.toggle(task) else batchToggleId = task.id
+    }
     val compact = settings.todoViewMode == "LIST"
     var showCompleted by rememberSaveable(collectionId, completedOnly) { mutableStateOf(completedOnly) }
     var actionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -188,10 +204,11 @@ internal fun ColumnScope.TodoList(
     }
     fun LazyListScope.taskRows(rows: List<TodoItemEntity>) {
         items(rows, key = { it.id }) { task ->
-            SwipeableTodo(task, Modifier.animateItem(), onToggle = { viewModel.toggle(task) }, onOpen = { actionId = task.id }) {
+            SwipeableTodo(task, Modifier.animateItem(), onToggle = { requestToggle(task) }, onOpen = { actionId = task.id }) {
                 TodoGradientCard(task, names[task.collectionId], photos[task.customBackgroundUri], compact,
                     children[task.id].orEmpty(), onToggleChild = viewModel::toggleSubTodo,
-                    onToggle = { viewModel.toggle(task) }, open = { actionId = task.id }, start = { start(task) })
+                    onStartChild = { child -> start(FocusTarget(task, child)) },
+                    onToggle = { requestToggle(task) }, open = { actionId = task.id }, start = { requestStart(task) })
             }
         }
     }
@@ -208,7 +225,7 @@ internal fun ColumnScope.TodoList(
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
                         Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         Icon(Icons.Rounded.CheckCircle, null, Modifier.size(18.dp), BananaTheme.colors.success)
-                        Text("已完成 · ${completed.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Text("已完成 · $completedUnits", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                         Icon(if (showCompleted) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             if (showCompleted) "收起已完成" else "展开已完成", tint = BananaTheme.colors.textSecondary)
                     }
@@ -218,10 +235,46 @@ internal fun ColumnScope.TodoList(
         }
     }
     tasks.firstOrNull { it.id == actionId }?.let { task ->
-        TodoActions(task, tasks.size, viewModel, dismiss = { actionId = null }, start = { start(task) }, edit = {
-            creating = false
-            editing = task
-        })
+        TodoActions(task, tasks.size, viewModel, dismiss = { actionId = null }, start = { requestStart(task) },
+            toggle = { requestToggle(task) }, edit = {
+                creating = false
+                editing = task
+            })
+    }
+    tasks.firstOrNull { it.id == focusPickerId }?.let { task ->
+        val targets = remember(task, children) {
+            expandPendingFocusTargets(listOf(task), children).filter { it.subTodo != null }
+        }
+        TomatoBottomSheet("选择要专注的子任务", { focusPickerId = null }) {
+            Text("母任务：${task.title}", style = MaterialTheme.typography.titleMedium)
+            if (targets.isEmpty()) {
+                Text("暂无待完成的子任务")
+            } else {
+                TomatoPrimaryButton("按顺序连续专注全部（${targets.size} 项）") {
+                    focusPickerId = null
+                    startChain(targets)
+                }
+                targets.forEach { target ->
+                    TomatoSettingRow(Icons.Rounded.PlayCircle, target.displayTitle) {
+                        focusPickerId = null
+                        start(target)
+                    }
+                }
+            }
+        }
+    }
+    tasks.firstOrNull { it.id == batchToggleId }?.let { task ->
+        val childIds = children[task.id].orEmpty().map { it.id }.toSet()
+        val count = childIds.size
+        val newState = if (task.isCompleted) "未完成" else "已完成"
+        TomatoBottomSheet(if (task.isCompleted) "取消全部完成？" else "完成全部子任务？", { batchToggleId = null }) {
+            Text("将同步把「${task.title}」和它的全部 $count 个子任务标记为$newState。")
+            TomatoPrimaryButton("确认标记为$newState", enabled = count > 0) {
+                batchToggleId = null
+                viewModel.toggleWithChildren(task, childIds)
+            }
+            TomatoSecondaryButton("取消") { batchToggleId = null }
+        }
     }
     editing?.let { item ->
         key(item.id) {
@@ -236,7 +289,8 @@ internal fun ColumnScope.TodoList(
 
 @Composable
 private fun TodoActions(
-    task: TodoItemEntity, visibleCount: Int, viewModel: TodoViewModel, dismiss: () -> Unit, start: () -> Unit, edit: () -> Unit,
+    task: TodoItemEntity, visibleCount: Int, viewModel: TodoViewModel, dismiss: () -> Unit,
+    start: () -> Unit, toggle: () -> Unit, edit: () -> Unit,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val allTasks by viewModel.items.collectAsStateWithLifecycle()
@@ -251,7 +305,7 @@ private fun TodoActions(
             if (!task.isCompleted) TomatoPrimaryButton("开始专注") { dismiss(); start() }
             TomatoSettingRow(Icons.Rounded.Edit, "编辑待办") { dismiss(); edit() }
             TomatoSettingRow(Icons.Rounded.CheckCircleOutline, if (task.isCompleted) "取消完成" else "标记完成") {
-                viewModel.toggle(task); dismiss()
+                dismiss(); toggle()
             }
             TomatoSettingRow(Icons.Rounded.PushPin, if (task.isPinned) "取消置顶" else "置顶") { viewModel.togglePin(task); dismiss() }
             if (settings.todoSortMode == "MANUAL") {
@@ -348,7 +402,7 @@ internal fun TodoCheck(checked: Boolean, title: String, onCover: Boolean = false
 private fun TodoGradientCard(
     item: TodoItemEntity, collection: String?, photo: CustomMediaAssetEntity?, compact: Boolean,
     children: List<SubTodoItemEntity>, onToggleChild: (SubTodoItemEntity) -> Unit,
-    onToggle: () -> Unit, open: () -> Unit, start: () -> Unit,
+    onStartChild: (SubTodoItemEntity) -> Unit, onToggle: () -> Unit, open: () -> Unit, start: () -> Unit,
 ) {
     val c = BananaTheme.colors
     val preset = resolveTodoCardPreset(item.customBackgroundUri, item.id)
@@ -405,6 +459,11 @@ private fun TodoGradientCard(
                                     Text(child.title, Modifier.weight(1f), fontSize = 14.sp,
                                         color = if (child.isCompleted) secondary else main,
                                         textDecoration = if (child.isCompleted) TextDecoration.LineThrough else null)
+                                    if (!child.isCompleted) {
+                                        IconButton(onClick = { onStartChild(child) }) {
+                                            Icon(Icons.Rounded.PlayCircle, "开始专注：${item.title} · ${child.title}", tint = accent)
+                                        }
+                                    }
                                 }
                             }
                         }

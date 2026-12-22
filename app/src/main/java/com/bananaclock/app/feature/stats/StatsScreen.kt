@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.core.util.PosterRenderer
+import com.bananaclock.app.core.util.formatTaskWithSubtask
 import com.bananaclock.app.data.local.entity.FocusRecordEntity
 import com.bananaclock.app.data.local.entity.SleepCheckinEntity
 import com.bananaclock.app.feature.achievement.AchievementScreen
@@ -248,6 +249,7 @@ private fun ChartPanel(data: StatsSnapshot, chart: Chart) {
     var period by rememberSaveable { mutableStateOf(chart.initial) }
     var fixedDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var bars by rememberSaveable { mutableStateOf(false) }
+    var groupByParent by rememberSaveable { mutableStateOf(false) }
     val anchor = fixedDay?.let { LocalDate.ofEpochDay(it).coerceAtMost(data.today) } ?: data.today
     val start = period.start(anchor)
     val end = period.shift(start, 1).minusDays(1).coerceAtMost(data.today)
@@ -255,6 +257,10 @@ private fun ChartPanel(data: StatsSnapshot, chart: Chart) {
         Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(chart.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (chart == Chart.TASKS) {
+                    TomatoTagChip("按子任务", !groupByParent, { groupByParent = false })
+                    TomatoTagChip("按母任务", groupByParent, { groupByParent = true })
+                }
                 if (chart == Chart.TREND) {
                     TomatoTagChip("折线", !bars, { bars = false })
                     TomatoTagChip("柱状", bars, { bars = true })
@@ -264,7 +270,7 @@ private fun ChartPanel(data: StatsSnapshot, chart: Chart) {
             DateNavigator(period, anchor, data.today) { fixedDay = if (it == data.today) null else it.toEpochDay() }
             PeriodStats(data, start, end) { stats ->
                 when (chart) {
-                    Chart.TASKS -> Distribution(stats)
+                    Chart.TASKS -> Distribution(stats, groupByParent)
                     Chart.TREND -> TrendChart(stats, period, bars)
                     Chart.HEAT -> HeatMap(stats, period, start)
                     Chart.HOURS -> HourChart(stats)
@@ -292,17 +298,18 @@ private fun Inspector(label: String, value: String, index: Int, count: Int, onSe
 }
 
 @Composable
-private fun Distribution(stats: FocusStats) {
+private fun Distribution(stats: FocusStats, groupByParent: Boolean) {
     if (stats.totalSeconds == 0L) {
         Caption("这段时间还没有专注记录")
         return
     }
-    val slices = remember(stats) {
-        val top = stats.taskSeconds.entries.take(5).map { it.key to it.value }
+    val slices = remember(stats, groupByParent) {
+        val tasks = if (groupByParent) stats.parentTaskSeconds else stats.taskSeconds
+        val top = tasks.entries.take(5).map { it.key to it.value }
         val rest = stats.totalSeconds - top.sumOf { it.second }
         if (rest > 0) top + ("其余任务" to rest) else top
     }
-    var selected by remember(slices) { mutableIntStateOf(0) }
+    var selected by remember(slices, groupByParent) { mutableIntStateOf(0) }
     val total = stats.totalSeconds
     val (title, seconds) = slices[selected]
     val c = BananaTheme.colors
@@ -598,7 +605,8 @@ private enum class TimelinePanel { ADD, EDIT, RENAME, DELETE }
 
 private sealed class TimelineEvent(val key: String, val title: String, val time: ZonedDateTime, val color: Color) {
     class Session(val record: FocusRecordEntity, zone: ZoneId, color: Color) : TimelineEvent(
-        "focus:${record.id}", record.todoTitleSnapshot.ifBlank { "自由专注" }, Instant.ofEpochMilli(record.startTimeMillis).atZone(zone), color,
+        "focus:${record.id}", formatTaskWithSubtask(record.todoTitleSnapshot, record.subTodoTitleSnapshot),
+        Instant.ofEpochMilli(record.startTimeMillis).atZone(zone), color,
     ) {
         val end: ZonedDateTime = Instant.ofEpochMilli(record.endTimeMillis).atZone(zone)
     }
@@ -712,7 +720,7 @@ private fun TimelineScreen(data: StatsSnapshot, vm: StatsViewModel, back: () -> 
         TimelinePanel.DELETE -> {
             val ids = if (selecting) chosen else setOfNotNull(current?.id)
             TomatoBottomSheet("删除 ${ids.size} 条专注记录？", dismiss) {
-                if (current != null) Text(current.todoTitleSnapshot)
+                if (current != null) Text(formatTaskWithSubtask(current.todoTitleSnapshot, current.subTodoTitleSnapshot))
                 Caption("删除后将从统计和时间轴移除，无法撤销。")
                 if (saving) Caption("正在删除…") else if (ids.isNotEmpty()) TomatoDangerButton("确认删除") { vm.delete(ids) }
             }
@@ -857,6 +865,10 @@ private fun SessionRow(
                 Text(duration(record.actualDurationSec), Modifier.background(c.accentSoft, CircleShape).padding(9.dp, 4.dp),
                     color = c.accent, fontSize = 12.sp)
                 val status = when (record.status) { "INTERRUPTED" -> "已中断"; "MANUAL_BACKFILL" -> "补记"; else -> "已完成" }
+                if (!record.subTodoTitleSnapshot.isNullOrBlank()) {
+                    Text("子任务", Modifier.background(c.subtleFill, CircleShape).padding(8.dp, 4.dp),
+                        color = c.textSecondary, fontSize = 12.sp)
+                }
                 Caption("$status · $collectionName")
             }
             record.interruptionReason?.takeIf { it.isNotBlank() }?.let { Caption("打断原因 · $it") }
@@ -878,6 +890,7 @@ private fun RecordEditor(
         end.minusMinutes(25).coerceAtLeast(boundary).toInstant().toEpochMilli() to end.toInstant().toEpochMilli()
     }
     var name by rememberSaveable { mutableStateOf(original?.todoTitleSnapshot.orEmpty()) }
+    var subName by rememberSaveable { mutableStateOf(original?.subTodoTitleSnapshot.orEmpty()) }
     var start by rememberSaveable { mutableLongStateOf(original?.startTimeMillis ?: initial.first) }
     var end by rememberSaveable { mutableLongStateOf(original?.endTimeMillis ?: initial.second) }
     var endPicked by rememberSaveable { mutableStateOf(false) }
@@ -894,7 +907,8 @@ private fun RecordEditor(
         else -> null
     }
     TomatoBottomSheet(if (original == null) "补记专注" else "编辑专注记录", dismiss) {
-        TomatoInputField(name, { name = it }, "任务名称")
+        TomatoInputField(name, { name = it }, "任务名称（母任务）")
+        TomatoInputField(subName, { subName = it }, "子任务名称（选填）")
         if (original == null && data.filter == null) {
             Caption("所属待办集")
             ChipStrip {
@@ -916,8 +930,8 @@ private fun RecordEditor(
         TomatoInputField(note, { note = it }, "写下心得（选填）", singleLine = false)
         TomatoPrimaryButton(if (saving) "正在保存…" else if (original == null) "保存补记" else "保存更改",
             enabled = !saving && name.isNotBlank() && error == null) {
-            if (original == null) vm.backfill(name, start, end, note, collection, collectionName)
-            else vm.edit(original, name, start, end, note, reason)
+            if (original == null) vm.backfill(name, start, end, note, collection, collectionName, subName)
+            else vm.edit(original, name, start, end, note, reason, subName)
         }
     }
 }
@@ -950,23 +964,40 @@ private fun DateTimeField(label: String, millis: Long, zone: ZoneId, onChange: (
 }
 
 @Composable
-private fun RenameSheet(counts: Map<String, Int>, vm: StatsViewModel, saving: Boolean, dismiss: () -> Unit) {
-    var old by rememberSaveable { mutableStateOf("") }
-    var new by rememberSaveable { mutableStateOf("") }
-    val matches = counts[old] ?: 0
-    val suggestions = remember(old, counts) {
-        counts.keys.asSequence().filter { it.isNotBlank() && it.contains(old, ignoreCase = true) }.take(8).toList()
+private fun RenameSheet(counts: Map<RecordTitleKey, Int>, vm: StatsViewModel, saving: Boolean, dismiss: () -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var oldParent by rememberSaveable { mutableStateOf<String?>(null) }
+    var oldChild by rememberSaveable { mutableStateOf<String?>(null) }
+    var parent by rememberSaveable { mutableStateOf("") }
+    var child by rememberSaveable { mutableStateOf("") }
+    val selected = oldParent?.let { RecordTitleKey(it, oldChild) }
+    val matches = selected?.let { counts[it] } ?: 0
+    val suggestions = remember(query, counts) {
+        counts.keys.asSequence().filter { it.display.contains(query, ignoreCase = true) }
+            .sortedByDescending { it.display.equals(query, ignoreCase = true) }.take(8).toList()
     }
     TomatoBottomSheet("批量改名历史任务", dismiss) {
-        TomatoInputField(old, { old = it }, "原任务名称")
+        TomatoInputField(query, { query = it; oldParent = null }, "搜索母任务或子任务，点选原名称")
         if (suggestions.isNotEmpty()) ChipStrip {
-            suggestions.forEach { title -> TomatoTagChip(title, title == old, { old = title }, Modifier.widthIn(max = 200.dp)) }
-        }
-        TomatoInputField(new, { new = it }, "新任务名称")
-        Caption("全部待办集中有 $matches 条同名历史记录。只改历史记录，不修改待办任务。")
-        TomatoPrimaryButton(if (saving) "正在更新…" else "更新全部同名记录",
-            enabled = !saving && matches > 0 && old.isNotBlank() && new.isNotBlank() && old != new.trim()) {
-            vm.rename(old, new)
+            suggestions.forEach { key ->
+                TomatoTagChip(key.display, key == selected, {
+                    oldParent = key.parentTitle
+                    oldChild = key.subTitle
+                    parent = key.parentTitle
+                    child = key.subTitle.orEmpty()
+                }, Modifier.widthIn(max = 240.dp))
+            }
+        } else Caption("没有匹配的历史记录")
+        if (selected != null) {
+            Caption("原名称：${selected.display}")
+            TomatoInputField(parent, { parent = it }, "新任务名称（母任务）")
+            if (selected.subTitle != null) TomatoInputField(child, { child = it }, "新子任务名称（留空则移除子任务归属）")
+            val updated = RecordTitleKey(parent.trim(), child.trim().ifEmpty { null })
+            Caption("全部待办集中有 $matches 条同名历史记录。只修改选中名称的历史记录，不修改待办任务。")
+            TomatoPrimaryButton(if (saving) "正在更新…" else "更新全部同名记录",
+                enabled = !saving && matches > 0 && parent.isNotBlank() && selected != updated) {
+                vm.rename(selected, updated.parentTitle, updated.subTitle)
+            }
         }
     }
 }

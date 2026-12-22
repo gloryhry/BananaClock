@@ -67,6 +67,9 @@ class TodoViewModel @Inject constructor(
     }
 
     fun toggle(item: TodoItemEntity) { viewModelScope.launch { repository.toggle(item) } }
+    fun toggleWithChildren(item: TodoItemEntity, confirmedChildIds: Set<String>) {
+        viewModelScope.launch { repository.toggleWithChildren(item, confirmedChildIds) }
+    }
     fun togglePin(item: TodoItemEntity) { viewModelScope.launch { repository.togglePin(item) } }
     fun remove(item: TodoItemEntity) { viewModelScope.launch { repository.remove(item) } }
     fun moveTodo(task: TodoItemEntity, up: Boolean) { viewModelScope.launch { repository.moveTodo(task, up) } }

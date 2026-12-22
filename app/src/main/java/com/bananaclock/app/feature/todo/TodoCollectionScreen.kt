@@ -27,10 +27,12 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.designsystem.*
+import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.theme.BananaTheme
+import com.bananaclock.app.core.util.countTaskUnits
+import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.data.local.entity.TodoCollectionEntity
-import com.bananaclock.app.data.local.entity.TodoItemEntity
 import java.util.Locale
 
 private const val UNFILED = ""
@@ -48,12 +50,13 @@ private fun TodoCollectionEntity.colors(): List<Color> {
 @Composable
 fun TodoCollectionScreen(
     modifier: Modifier = Modifier,
-    onStartFocus: (TodoItemEntity) -> Unit,
-    onStartChain: (List<TodoItemEntity>) -> Unit,
+    onStartFocus: (FocusTarget) -> Unit,
+    onStartChain: (List<FocusTarget>) -> Unit,
     viewModel: TodoViewModel = hiltViewModel(),
 ) {
     val groups by viewModel.collections.collectAsStateWithLifecycle()
     val tasks by viewModel.items.collectAsStateWithLifecycle()
+    val children by viewModel.subTodosMap.collectAsStateWithLifecycle()
     val images by viewModel.customImages.collectAsStateWithLifecycle()
     val photos = remember(images) { images.associateBy { "custom:${it.id}" } }
     val unfiled = remember { TodoCollectionEntity(id = UNFILED, name = "未分类待办", colorHex = "#65788F", iconKey = "star") }
@@ -76,11 +79,12 @@ fun TodoCollectionScreen(
     Column(modifier.fillMaxSize()) {
         if (current != null) {
             val list = byGroup[current.id].orEmpty()
-            val pending = remember(list) { list.filterNot { it.isCompleted } }
-            TodoList(list, current.id.takeUnless { it == UNFILED }, viewModel, onStartFocus) { add ->
+            val counts = remember(list, children) { countTaskUnits(list, children) }
+            val pending = remember(list, children) { expandPendingFocusTargets(list, children) }
+            TodoList(list, current.id.takeUnless { it == UNFILED }, viewModel, onStartFocus, onStartChain) { add ->
                 Box {
                     TodoCover(current.colors(), photos[current.backgroundPosterKey])
-                    TomatoHeaderBar(current.name, "${pending.size} 项待完成 · 共 ${list.size} 项",
+                    TomatoHeaderBar(current.name, "${counts.pending} 项待完成 · 共 ${counts.total} 项",
                         onBack = { selectedId = null }, gradient = listOf(Color.Transparent, Color.Transparent)) {
                         TodoViewMenu(viewModel)
                         if (current.id != UNFILED) TomatoIcon(Icons.Rounded.MoreHoriz, "管理待办集") { manage(current) }
@@ -111,12 +115,15 @@ fun TodoCollectionScreen(
             LazyColumn(state = boardState, contentPadding = PagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(all, key = { it.id }) { group ->
                     val list = byGroup[group.id].orEmpty()
-                    val pending = remember(list) { list.filterNot { it.isCompleted } }
+                    val counts = remember(list, children) { countTaskUnits(list, children) }
+                    val pending = remember(list, children) { expandPendingFocusTargets(list, children) }
                     val expanded = group.id !in collapsed
-                    CollectionBoardCard(group, photos[group.backgroundPosterKey], list.size, pending, expanded,
+                    CollectionBoardCard(group, photos[group.backgroundPosterKey], counts.total, pending, expanded,
                         open = { selectedId = group.id }, manage = { manage(group) },
                         togglePreview = { collapsed = if (expanded) collapsed + group.id else collapsed - group.id },
-                        toggleTask = viewModel::toggle, start = onStartFocus, startChain = { onStartChain(pending) })
+                        toggleTask = { target ->
+                            if (target.subTodo != null) viewModel.toggleSubTodo(target.subTodo) else viewModel.toggle(target.task)
+                        }, start = onStartFocus, startChain = { onStartChain(pending) })
                 }
             }
         }
@@ -139,9 +146,9 @@ fun TodoCollectionScreen(
 
 @Composable
 private fun CollectionBoardCard(
-    group: TodoCollectionEntity, photo: CustomMediaAssetEntity?, total: Int, pending: List<TodoItemEntity>,
+    group: TodoCollectionEntity, photo: CustomMediaAssetEntity?, total: Int, pending: List<FocusTarget>,
     expanded: Boolean, open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
-    toggleTask: (TodoItemEntity) -> Unit, start: (TodoItemEntity) -> Unit, startChain: () -> Unit,
+    toggleTask: (FocusTarget) -> Unit, start: (FocusTarget) -> Unit, startChain: () -> Unit,
 ) {
     val c = BananaTheme.colors
     val summary = when {
@@ -171,21 +178,22 @@ private fun CollectionBoardCard(
         if (pending.isNotEmpty()) {
             AnimatedVisibility(visible = expanded) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                    pending.take(PREVIEW_LIMIT).forEach { task ->
-                        key(task.id) {
+                    pending.take(PREVIEW_LIMIT).forEach { target ->
+                        key(target.key) {
+                            val task = target.task
                             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TodoCheck(task.isCompleted, task.title) { toggleTask(task) }
+                                TodoCheck(false, target.displayTitle) { toggleTask(target) }
                                 if (task.isPinned) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.padding(end = 4.dp).size(15.dp), c.accent)
-                                Text(task.title, Modifier.weight(1f), color = c.textPrimary, fontSize = 15.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(target.displayTitle, Modifier.weight(1f), color = c.textPrimary, fontSize = 15.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 val timer = when (task.timingMode) {
                                     "COUNTUP" -> "正计时"
                                     "NO_TIMER" -> "不计时"
                                     else -> "${task.defaultDurationMinutes} 分钟"
                                 }
                                 Text(timer, Modifier.padding(start = 8.dp), color = c.textSecondary, fontSize = 12.sp)
-                                IconButton(onClick = { start(task) }) {
-                                    Icon(Icons.Rounded.PlayCircle, "开始专注：${task.title}", tint = c.accent)
+                                IconButton(onClick = { start(target) }) {
+                                    Icon(Icons.Rounded.PlayCircle, "开始专注：${target.displayTitle}", tint = c.accent)
                                 }
                             }
                         }

@@ -1,6 +1,7 @@
 package com.bananaclock.app.feature.stats
 
 import com.bananaclock.app.core.util.FocusDayCalculator
+import com.bananaclock.app.core.util.formatTaskWithSubtask
 import java.time.Instant
 import java.time.ZoneId
 
@@ -13,7 +14,11 @@ data class FocusSample(
     val whiteNoiseKey: String? = null,
     val collectionId: String? = null,
     val collectionName: String? = null,
-)
+    val subTitle: String? = null,
+) {
+    val displayTitle: String get() = formatTaskWithSubtask(title, subTitle)
+    val parentTitle: String get() = title.trim().ifEmpty { "自由专注" }
+}
 
 data class FocusStats(
     val count: Int,
@@ -31,6 +36,8 @@ data class FocusStats(
     val taskSeconds: Map<String, Long> = taskMinutes.mapValues { it.value * 60 },
     val hourlySeconds: Map<Int, Long> = hourlyMinutes.mapValues { it.value * 60 },
     val dailySeconds: Map<Long, Long> = dailyMinutes.mapValues { it.value * 60 },
+    val parentTaskSeconds: Map<String, Long> = taskSeconds,
+    val parentTaskMinutes: Map<String, Long> = taskMinutes,
 ) {
     val totalMinutes: Long get() = totalSeconds / 60
 }
@@ -61,6 +68,7 @@ object FocusStatsAggregator {
         require(endEpochDayInclusive >= startEpochDay)
         val daily = mutableMapOf<Long, Long>()
         val tasks = mutableMapOf<String, Long>()
+        val parentTasks = mutableMapOf<String, Long>()
         val hours = mutableMapOf<Int, Long>()
         val reasons = mutableMapOf<String, Int>()
         val noises = mutableMapOf<String, Int>()
@@ -69,12 +77,14 @@ object FocusStatsAggregator {
         forEachSession(samples, zone, collectionId, cutoffMinutes) { sample, day ->
             if (day !in startEpochDay..endEpochDayInclusive) return@forEachSession
             val seconds = sample.durationSeconds
-            val title = sample.title.trim().ifEmpty { "自由专注" }
+            val title = sample.displayTitle
+            val parent = sample.parentTitle
             val hour = Instant.ofEpochMilli(sample.startTimeMillis).atZone(zone).hour
             count++
             total += seconds
             daily[day] = daily.getOrDefault(day, 0L) + seconds
             tasks[title] = tasks.getOrDefault(title, 0L) + seconds
+            parentTasks[parent] = parentTasks.getOrDefault(parent, 0L) + seconds
             hours[hour] = hours.getOrDefault(hour, 0L) + seconds
             if (sample.status == "INTERRUPTED") {
                 val reason = sample.interruptionReason.orEmpty().trim().ifEmpty { "未填写" }
@@ -87,6 +97,7 @@ object FocusStatsAggregator {
         val minutes = daily.mapValues { it.value / 60 }
         // Keep the ranked maps in display order so charts and posters agree on ties.
         val rankedTasks = tasks.entries.sortedByDescending { it.value }.associate { it.toPair() }
+        val rankedParents = parentTasks.entries.sortedByDescending { it.value }.associate { it.toPair() }
         return FocusStats(
             count = count,
             totalSeconds = total,
@@ -100,6 +111,8 @@ object FocusStatsAggregator {
             bestDay = daily.maxByOrNull { it.value }?.key,
             dailyTrend = dailyTrend(minutes, startEpochDay, endEpochDayInclusive),
             taskSeconds = rankedTasks,
+            parentTaskSeconds = rankedParents,
+            parentTaskMinutes = rankedParents.mapValues { it.value / 60 },
             hourlySeconds = hours,
             dailySeconds = daily,
         )

@@ -40,6 +40,12 @@ import kotlinx.coroutines.flow.Flow
     @Query("UPDATE todo_items SET isDeleted = 1, updatedAt = :now WHERE id = :id") suspend fun softDelete(id: String, now: Long = System.currentTimeMillis())
 }
 @Dao interface SubTodoDao {
+    @Query("SELECT * FROM sub_todo_items WHERE id = :id AND isDeleted = 0 LIMIT 1")
+    suspend fun getById(id: String): SubTodoItemEntity?
+    @Query("SELECT * FROM sub_todo_items WHERE isDeleted = 0 ORDER BY sortOrder, updatedAt, id")
+    suspend fun getActiveSubTodosSnapshot(): List<SubTodoItemEntity>
+    @Query("SELECT * FROM sub_todo_items WHERE todoId = :todoId AND isDeleted = 0 ORDER BY sortOrder, updatedAt, id")
+    suspend fun getActiveForTodo(todoId: String): List<SubTodoItemEntity>
     @Query("SELECT * FROM sub_todo_items WHERE isDeleted = 0 ORDER BY sortOrder, updatedAt")
     fun observeAllActive(): Flow<List<SubTodoItemEntity>>
     @Query("UPDATE sub_todo_items SET isDeleted = 1, updatedAt = :now WHERE id = :id")
@@ -58,7 +64,15 @@ import kotlinx.coroutines.flow.Flow
     @Query("SELECT * FROM focus_records ORDER BY updatedAt") suspend fun getAllRaw(): List<FocusRecordEntity>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(item: FocusRecordEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertAll(items: List<FocusRecordEntity>)
-    @Query("UPDATE focus_records SET todoTitleSnapshot = :newTitle, updatedAt = :now WHERE todoTitleSnapshot = :oldTitle AND isDeleted = 0") suspend fun renameTaskSnapshot(oldTitle: String, newTitle: String, now: Long = System.currentTimeMillis())
+    @Query("""UPDATE focus_records SET todoTitleSnapshot = :newTitle, updatedAt = :now
+        WHERE todoTitleSnapshot = :oldTitle AND (subTodoTitleSnapshot IS NULL OR TRIM(subTodoTitleSnapshot) = '')
+        AND isDeleted = 0""")
+    suspend fun renameParentOnlySnapshot(oldTitle: String, newTitle: String, now: Long = System.currentTimeMillis())
+    @Query("""UPDATE focus_records SET todoTitleSnapshot = :newParentTitle, subTodoTitleSnapshot = :newSubTitle,
+        subTodoId = CASE WHEN :newSubTitle IS NULL THEN NULL ELSE subTodoId END, updatedAt = :now
+        WHERE todoTitleSnapshot = :oldParentTitle AND subTodoTitleSnapshot = :oldSubTitle AND isDeleted = 0""")
+    suspend fun renameSubTaskSnapshot(oldParentTitle: String, oldSubTitle: String, newParentTitle: String,
+                                      newSubTitle: String?, now: Long = System.currentTimeMillis())
     @Query("UPDATE focus_records SET isDeleted = 1, updatedAt = :now WHERE id = :id") suspend fun softDelete(id: String, now: Long = System.currentTimeMillis())
 }
 @Dao interface LockScheduleDao {

@@ -45,6 +45,7 @@ data class FocusRecordEntity(
     val focusDayEpochDay: Long, val status: String = "COMPLETED", val interruptionReason: String? = null,
     val insightNote: String = "", val isStrictMode: Boolean = false, val whiteNoiseKey: String? = null,
     val updatedAt: Long = System.currentTimeMillis(), val isDeleted: Boolean = false,
+    val subTodoId: String? = null, val subTodoTitleSnapshot: String? = null,
 )
 
 @Serializable

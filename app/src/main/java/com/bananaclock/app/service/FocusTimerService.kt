@@ -15,6 +15,7 @@ import com.bananaclock.app.core.model.*
 import com.bananaclock.app.core.util.FocusDayCalculator
 import com.bananaclock.app.data.local.BananaClockDatabase
 import com.bananaclock.app.data.local.entity.FocusRecordEntity
+import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoItemEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.feature.lock.LockPolicyStore
@@ -102,24 +103,46 @@ class FocusTimerService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun TodoItemEntity.chainItem() = FocusChainItem(id, title, collectionId,
+    private fun TodoItemEntity.chainItem(sub: SubTodoItemEntity? = null) = FocusChainItem(id, title, collectionId,
         runCatching { TimingMode.valueOf(timingMode) }.getOrDefault(TimingMode.COUNTDOWN),
-        defaultDurationMinutes.coerceIn(1, 180) * 60L, customBreakMinutes.coerceIn(1, 60) * 60L)
+        defaultDurationMinutes.coerceIn(1, 180) * 60L, customBreakMinutes.coerceIn(1, 60) * 60L,
+        subTodoId = sub?.id, subTodoTitle = sub?.title)
+
+    // An explicit child that disappeared must never fall back to a sibling or its parent.
+    private fun TodoItemEntity.resolveTargets(subId: String?, children: List<SubTodoItemEntity>): List<FocusChainItem> {
+        if (isCompleted || isDeleted) return emptyList()
+        if (children.isEmpty() && subId.isNullOrBlank()) return listOf(chainItem())
+        return children.mapNotNull { child ->
+            if (child.todoId == id && !child.isCompleted && !child.isDeleted && (subId.isNullOrBlank() || child.id == subId))
+                chainItem(child) else null
+        }
+    }
 
     private suspend fun startSession(intent: Intent) {
         val ids = intent.getStringArrayListExtra(EXTRA_CHAIN_IDS)
         if (ids != null) {
-            val tasks = database.todoItemDao().getActiveTodosSnapshot().filterNot { it.isCompleted }.associateBy { it.id }
-            val queue = ids.distinct().mapNotNull { tasks[it]?.chainItem() }
-            if (queue.isNotEmpty()) startItem(queue.first(), queue, 0)
-            else clear()
+            val subIds = intent.getStringArrayListExtra(EXTRA_CHAIN_SUB_IDS)
+            if (subIds != null && subIds.size != ids.size) { clear(); return }
+            val queue = database.withTransaction {
+                val tasks = database.todoItemDao().getActiveTodosSnapshot().associateBy { it.id }
+                val children = database.subTodoDao().getActiveSubTodosSnapshot().groupBy { it.todoId }
+                ids.flatMapIndexed { index, id ->
+                    tasks[id]?.resolveTargets(subIds?.get(index), children[id].orEmpty()).orEmpty()
+                }.distinctBy { it.taskId to it.subTodoId }
+            }
+            if (queue.isNotEmpty()) startItem(queue.first(), queue, 0) else clear()
             return
         }
         val id = intent.getStringExtra(EXTRA_TASK_ID)
         if (id != null) {
-            val task = database.todoItemDao().getById(id)
-            if (task == null || task.isCompleted) { clear(); return }
-            startItem(task.chainItem(), emptyList(), 0)
+            val subId = intent.getStringExtra(EXTRA_SUB_TODO_ID)
+            val targets = database.withTransaction {
+                val task = database.todoItemDao().getById(id) ?: return@withTransaction emptyList<FocusChainItem>()
+                task.resolveTargets(subId, database.subTodoDao().getActiveForTodo(id))
+            }
+            val first = targets.firstOrNull() ?: return clear()
+            val expandParent = subId.isNullOrBlank() && first.subTodoId != null
+            startItem(first, if (expandParent) targets else emptyList(), 0)
         } else {
             val settings = preferences.settings.first()
             val mode = runCatching { TimingMode.valueOf(intent.getStringExtra(EXTRA_MODE).orEmpty()) }.getOrDefault(TimingMode.COUNTDOWN)
@@ -132,7 +155,8 @@ class FocusTimerService : Service() {
     private fun startItem(item: FocusChainItem, queue: List<FocusChainItem>, index: Int) {
         sound = null
         baseMillis = 0
-        runTimer(TimerState(taskId = item.taskId.ifEmpty { null }, taskTitle = item.title, collectionId = item.collectionId,
+        runTimer(TimerState(taskId = item.taskId.ifEmpty { null }, taskTitle = item.displayTitle, collectionId = item.collectionId,
+            parentTaskTitle = item.title, subTodoId = item.subTodoId, subTodoTitle = item.subTodoTitle,
             mode = item.mode, plannedDurationSeconds = item.durationSeconds, breakDurationSeconds = item.breakSeconds,
             remainingSeconds = if (item.mode == TimingMode.COUNTDOWN) item.durationSeconds else 0L,
             chainQueue = queue, chainIndex = index, startedAtMillis = System.currentTimeMillis(),
@@ -148,8 +172,20 @@ class FocusTimerService : Service() {
 
     private suspend fun advance(state: TimerState) {
         for (index in state.chainIndex + 1 until state.chainQueue.size) {
-            val task = database.todoItemDao().getById(state.chainQueue[index].taskId) ?: continue
-            if (!task.isCompleted) { startItem(task.chainItem(), state.chainQueue, index); return }
+            val queued = state.chainQueue[index]
+            val item = database.withTransaction {
+                val task = database.todoItemDao().getById(queued.taskId) ?: return@withTransaction null
+                if (task.isCompleted) return@withTransaction null
+                if (queued.subTodoId == null) {
+                    // Do not record a parent-only session if a checklist was added since launch.
+                    if (database.subTodoDao().getActiveForTodo(task.id).isEmpty()) task.chainItem() else null
+                } else {
+                    val child = database.subTodoDao().getById(queued.subTodoId)
+                    if (child != null && child.todoId == task.id && !child.isCompleted) task.chainItem(child) else null
+                }
+            } ?: continue
+            startItem(item, state.chainQueue, index)
+            return
         }
         clear()
     }
@@ -201,7 +237,8 @@ class FocusTimerService : Service() {
         val record = if (elapsed >= 5L) {
             val cutoff = if (settings.midnightMode) settings.midnightCutoffMinutes else 0
             val name = state.collectionId?.let { database.todoCollectionDao().get(it)?.name }
-            FocusRecordEntity(todoId = state.taskId, todoTitleSnapshot = state.taskTitle,
+            FocusRecordEntity(todoId = state.taskId, todoTitleSnapshot = state.parentTaskTitle,
+                subTodoId = state.subTodoId, subTodoTitleSnapshot = state.subTodoTitle,
                 collectionId = state.collectionId, collectionNameSnapshot = name ?: "未分类",
                 timingMode = state.mode.name, startTimeMillis = state.startedAtMillis, endTimeMillis = end,
                 plannedDurationSec = state.plannedDurationSeconds, actualDurationSec = elapsed,
@@ -225,7 +262,7 @@ class FocusTimerService : Service() {
             settings.autoStartBreak && (natural || next != null) -> startBreak(final)
             natural || next != null -> publish(final.copy(running = false, paused = false, liveNote = note,
                 completedSummary = FocusCompletionSummary(state.taskTitle, elapsed, (state.breakDurationSeconds / 60).toInt(),
-                    next != null, next?.title, record.id)))
+                    next != null, next?.displayTitle, record.id, state.taskId, state.subTodoId, state.subTodoTitle)))
             else -> clear()
         }
     }
@@ -310,12 +347,14 @@ class FocusTimerService : Service() {
         const val EXTRA_NOISE = "noise"
         const val EXTRA_TITLE = "title"
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_SUB_TODO_ID = "sub_todo_id"
         const val EXTRA_MODE = "mode"
         const val EXTRA_DURATION = "duration"
         const val EXTRA_REASON = "reason"
         const val EXTRA_NOTE = "note"
         const val EXTRA_SESSION = "session"
         const val EXTRA_CHAIN_IDS = "chain_ids"
+        const val EXTRA_CHAIN_SUB_IDS = "chain_sub_ids"
         const val EXTRA_STRICT = "strict"
         private const val CHANNEL_ID = "focus_timer"
         private const val NOTIFICATION_ID = 1025

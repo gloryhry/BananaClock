@@ -11,7 +11,7 @@ import com.bananaclock.app.data.local.entity.*
     entities = [TodoCollectionEntity::class, TodoItemEntity::class, SubTodoItemEntity::class, FocusRecordEntity::class,
         LockScheduleEntity::class, FuturePlanEntity::class, SleepCheckinEntity::class, AchievementUnlockEntity::class,
         StudyRoomEntity::class, StudyRoomMemberEntity::class, CustomMediaAssetEntity::class],
-    version = 2, exportSchema = true,
+    version = 3, exportSchema = true,
 )
 abstract class BananaClockDatabase : RoomDatabase() {
     abstract fun todoCollectionDao(): TodoCollectionDao
@@ -35,5 +35,21 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE future_plans ADD COLUMN letterContent TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE future_plans ADD COLUMN paperStyle TEXT NOT NULL DEFAULT 'warm'")
         db.execSQL("ALTER TABLE future_plans ADD COLUMN openedAtMillis INTEGER")
+    }
+}
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE focus_records ADD COLUMN subTodoId TEXT")
+        db.execSQL("ALTER TABLE focus_records ADD COLUMN subTodoTitleSnapshot TEXT")
+        // Existing sessions have no reliable child attribution. Only reconcile live checklists.
+        db.execSQL("""UPDATE todo_items SET isCompleted = 0, completedAt = NULL
+            WHERE isDeleted = 0 AND id IN (
+                SELECT todoId FROM sub_todo_items WHERE isDeleted = 0 AND isCompleted = 0
+            )""")
+        db.execSQL("""UPDATE todo_items SET isCompleted = 1, completedAt = COALESCE(completedAt, updatedAt)
+            WHERE isDeleted = 0 AND id IN (
+                SELECT todoId FROM sub_todo_items WHERE isDeleted = 0 GROUP BY todoId HAVING MIN(isCompleted) = 1
+            )""")
     }
 }

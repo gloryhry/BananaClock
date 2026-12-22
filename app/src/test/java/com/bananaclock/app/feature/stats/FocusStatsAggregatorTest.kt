@@ -22,6 +22,44 @@ class FocusStatsAggregatorTest {
         assertEquals("rain", stats.favoriteNoise)
     }
 
+    @Test fun ranksChildrenIndependentlyAndRollsUpWithoutDoubleCounting() {
+        val samples = listOf(
+            sample(1, 9, 25, "英语").copy(subTitle = "阅读"),
+            sample(1, 10, 20, "英语").copy(subTitle = "听力"),
+            sample(1, 11, 30, "语文").copy(subTitle = "阅读"),
+            sample(1, 12, 5, "英语").copy(subTitle = "听力"),
+            sample(1, 13, 10, "英语"),
+        )
+        val stats = FocusStatsAggregator.aggregate(samples, startDay, startDay, zone)
+        assertEquals(5, stats.count)
+        assertEquals(90L * 60, stats.totalSeconds)
+        assertEquals(mapOf("语文 · 阅读" to 30L, "英语 · 阅读" to 25L, "英语 · 听力" to 25L, "英语" to 10L), stats.taskMinutes)
+        assertEquals(25L * 60, stats.taskSeconds["英语 · 阅读"])
+        assertEquals(listOf("英语", "语文"), stats.parentTaskSeconds.keys.toList())
+        assertEquals(mapOf("英语" to 60L, "语文" to 30L), stats.parentTaskMinutes)
+        assertEquals(60L * 60, stats.parentTaskSeconds["英语"])
+        assertEquals(stats.totalSeconds, stats.taskSeconds.values.sum())
+        assertEquals(stats.totalSeconds, stats.parentTaskSeconds.values.sum())
+    }
+
+    @Test fun filtersAndRoundsAfterCombiningChildSeconds() {
+        val short = sample(1, 9, 1).copy(durationSeconds = 35, collectionId = "a", subTitle = "第一章")
+        val stats = FocusStatsAggregator.aggregate(listOf(short, short.copy(subTitle = "第二章", status = "INTERRUPTED"),
+            short.copy(collectionId = "b")), startDay, startDay, zone, collectionId = "a")
+        assertEquals(2, stats.count)
+        assertEquals(0L, stats.taskMinutes.values.sum())
+        assertEquals(70L, stats.parentTaskSeconds["读书"])
+        assertEquals(1L, stats.parentTaskMinutes["读书"])
+    }
+
+    @Test fun legacyTitlesAndBlankSubtasksMatchBothViews() {
+        val stats = FocusStatsAggregator.aggregate(listOf(sample(1, 9, 12), sample(1, 10, 8).copy(subTitle = "  "),
+            sample(1, 11, 5, "")), startDay, startDay, zone)
+        assertEquals(mapOf("读书" to 20L, "自由专注" to 5L), stats.taskMinutes)
+        assertEquals(stats.taskSeconds, stats.parentTaskSeconds)
+        assertEquals(stats.taskMinutes, stats.parentTaskMinutes)
+    }
+
     @Test fun collectionFilterUsesIdNotSnapshotNameAndFillsGapsInOrder() {
         val samples = listOf(
             sample(3, 8, 15).copy(collectionId = "a", collectionName = "新名称"),

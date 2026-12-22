@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.bananaclock.app.core.util.FocusDayCalculator
+import com.bananaclock.app.core.util.formatTaskWithSubtask
 import com.bananaclock.app.data.local.BananaClockDatabase
 import com.bananaclock.app.data.local.dao.FocusRecordDao
 import com.bananaclock.app.data.local.dao.SleepCheckinDao
@@ -34,8 +35,13 @@ private val UserSettings.focusCutoff: Int
 
 private data class FocusCalendar(val zone: ZoneId, val cutoff: Int, val today: LocalDate)
 
+internal data class RecordTitleKey(val parentTitle: String, val subTitle: String?) {
+    val display: String get() = formatTaskWithSubtask(parentTitle, subTitle)
+}
+
 private fun FocusRecordEntity.toSample() = FocusSample(
     title = todoTitleSnapshot,
+    subTitle = subTodoTitleSnapshot,
     startTimeMillis = startTimeMillis,
     durationSeconds = actualDurationSec,
     status = status,
@@ -53,7 +59,7 @@ internal class StatsSnapshot(
     val collections: Map<String, String>,
     val activeCollections: Map<String, String>,
     val filter: String?,
-    val titleCounts: Map<String, Int>,
+    val titleCounts: Map<RecordTitleKey, Int>,
     val overview: FocusOverview,
     val recordsByDay: Map<Long, List<FocusRecordEntity>>,
     val checkinsByDay: Map<Long, List<SleepCheckinEntity>>,
@@ -130,7 +136,9 @@ class StatsViewModel @Inject constructor(
             collections = available,
             activeCollections = active,
             filter = selected,
-            titleCounts = records.groupingBy { it.todoTitleSnapshot }.eachCount(),
+            titleCounts = records.groupingBy {
+                RecordTitleKey(it.todoTitleSnapshot, it.subTodoTitleSnapshot?.takeIf(String::isNotBlank))
+            }.eachCount(),
             overview = FocusStatsAggregator.aggregateOverview(
                 visible.map { it.toSample() }, clock.today.toEpochDay(), clock.zone, cutoffMinutes = clock.cutoff,
             ),
@@ -168,13 +176,14 @@ class StatsViewModel @Inject constructor(
 
     fun backfill(
         title: String, startMillis: Long, endMillis: Long, note: String,
-        collectionId: String? = null, collectionName: String = "默认待办集",
+        collectionId: String? = null, collectionName: String = "默认待办集", subTitle: String? = null,
     ) = change("已补记专注") {
         val duration = (endMillis - startMillis) / 1_000L
         require(title.isNotBlank() && duration > 0 && endMillis <= System.currentTimeMillis())
         val day = FocusDayCalculator.focusDayEpochDay(startMillis, preferences.settings.first().focusCutoff)
         dao.upsert(FocusRecordEntity(
-            todoTitleSnapshot = title.trim(), timingMode = "COUNTUP", startTimeMillis = startMillis,
+            todoTitleSnapshot = title.trim(), subTodoTitleSnapshot = subTitle?.trim()?.takeIf(String::isNotEmpty),
+            timingMode = "COUNTUP", startTimeMillis = startMillis,
             endTimeMillis = endMillis, plannedDurationSec = duration, actualDurationSec = duration,
             focusDayEpochDay = day, status = "MANUAL_BACKFILL", insightNote = note.trim(),
             collectionId = collectionId?.takeIf { it.isNotEmpty() }, collectionNameSnapshot = collectionName,
@@ -186,15 +195,17 @@ class StatsViewModel @Inject constructor(
 
     fun edit(
         record: FocusRecordEntity, title: String, startMillis: Long, endMillis: Long,
-        note: String, reason: String?,
+        note: String, reason: String?, subTitle: String? = null,
     ) = change("已更新专注记录") {
         val span = endMillis - startMillis
         require(title.isNotBlank() && span >= 1_000L && endMillis <= System.currentTimeMillis())
         val day = FocusDayCalculator.focusDayEpochDay(startMillis, preferences.settings.first().focusCutoff)
         // Wall time may include pauses. A note, title or date-only edit must not turn them into focus.
         val actual = if (span == record.endTimeMillis - record.startTimeMillis) record.actualDurationSec else span / 1_000L
+        val childTitle = subTitle?.trim()?.takeIf(String::isNotEmpty)
         val updated = record.copy(
             todoTitleSnapshot = title.trim(), startTimeMillis = startMillis, endTimeMillis = endMillis,
+            subTodoTitleSnapshot = childTitle, subTodoId = if (childTitle == null) null else record.subTodoId,
             plannedDurationSec = if (record.status == "MANUAL_BACKFILL") actual else record.plannedDurationSec,
             actualDurationSec = actual, focusDayEpochDay = day, insightNote = note.trim(),
             interruptionReason = reason?.trim()?.takeIf { it.isNotEmpty() }, updatedAt = System.currentTimeMillis(),
@@ -213,9 +224,16 @@ class StatsViewModel @Inject constructor(
         null
     }
 
-    fun rename(oldTitle: String, newTitle: String) = change("已更新全部同名记录") {
-        require(oldTitle.isNotBlank() && newTitle.isNotBlank() && oldTitle != newTitle.trim())
-        dao.renameTaskSnapshot(oldTitle, newTitle.trim())
+    internal fun rename(oldKey: RecordTitleKey, newParentTitle: String, newSubTitle: String?) = change("已更新全部同名记录") {
+        val parent = newParentTitle.trim()
+        val child = newSubTitle?.trim()?.takeIf(String::isNotEmpty)
+        require(parent.isNotEmpty() && oldKey != RecordTitleKey(parent, child))
+        if (oldKey.subTitle == null) {
+            require(child == null)
+            dao.renameParentOnlySnapshot(oldKey.parentTitle, parent)
+        } else {
+            dao.renameSubTaskSnapshot(oldKey.parentTitle, oldKey.subTitle, parent, child)
+        }
         null
     }
 }

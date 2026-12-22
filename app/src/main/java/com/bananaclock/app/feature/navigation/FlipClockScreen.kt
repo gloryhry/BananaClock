@@ -169,7 +169,7 @@ private fun ClockFace(timer: TimerState, settings: UserSettings, viewModel: Focu
             else -> append("专注中")
         }
         if (timer.chainQueue.isNotEmpty()) append("  ${timer.chainIndex + 1}/${timer.chainQueue.size}")
-        if (resting) timer.chainQueue.getOrNull(timer.chainIndex + 1)?.let { append("  ·  下一项 ${it.title}") }
+        if (resting) timer.chainQueue.getOrNull(timer.chainIndex + 1)?.let { append("  ·  下一项 ${it.displayTitle}") }
         else if (active) append("  ·  ${timer.taskTitle}")
     }
     CompositionLocalProvider(LocalContentColor provides palette.ink) {

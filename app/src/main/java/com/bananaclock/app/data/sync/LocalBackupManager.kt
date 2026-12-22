@@ -57,9 +57,9 @@ class LocalBackupManager @Inject constructor(private val database: BananaClockDa
     suspend fun exportCsv(type: String, output: OutputStream) {
         val text = when (type) {
             "focus" -> buildString {
-                append("\uFEFF开始时间,任务,分钟,状态,打断原因,心得\r\n")
+                append("\uFEFF开始时间,任务,子任务,分钟,状态,打断原因,心得\r\n")
                 database.focusRecordDao().getAllRaw().filterNot { it.isDeleted }.forEach { row ->
-                    append(listOf(java.time.Instant.ofEpochMilli(row.startTimeMillis).toString(), row.todoTitleSnapshot, (row.actualDurationSec / 60).toString(), row.status, row.interruptionReason.orEmpty(), row.insightNote).joinToString(",") { csv(it) }).append("\r\n")
+                    append(listOf(java.time.Instant.ofEpochMilli(row.startTimeMillis).toString(), row.todoTitleSnapshot, row.subTodoTitleSnapshot.orEmpty(), (row.actualDurationSec / 60).toString(), row.status, row.interruptionReason.orEmpty(), row.insightNote).joinToString(",") { csv(it) }).append("\r\n")
                 }
             }
             else -> buildString {
