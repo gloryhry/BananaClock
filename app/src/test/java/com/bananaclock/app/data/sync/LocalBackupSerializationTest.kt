@@ -8,6 +8,14 @@ import org.junit.Test
 
 class LocalBackupSerializationTest {
     private val json = Json { encodeDefaults = true }
+    @Test fun legacyHabitAndExplicitTenHourGoalAreDistinct() {
+        val legacy = """{"todos":[{"id":"habit","title":"阅读","type":"HABIT","goalTargetMinutes":600}]}"""
+        val old = json.decodeFromString<SyncSnapshot>(legacy)
+        assertEquals(false, old.todos.single().habitGoalEnabled)
+        val current = old.copy(todos = listOf(old.todos.single().copy(habitGoalEnabled = true)))
+        assertEquals(current, json.decodeFromString<SyncSnapshot>(json.encodeToString(current)))
+    }
+
     @Test fun snapshotRoundTripsWithDefaults() {
         val snapshot = SyncSnapshot(futurePlans = listOf(FuturePlanEntity(id = "1", title = "考试", targetEpochDay = 100)))
         val restored = json.decodeFromString<SyncSnapshot>(json.encodeToString(snapshot))

@@ -27,6 +27,7 @@ data class TodoItemEntity(
     val updatedAt: Long = System.currentTimeMillis(), val isDeleted: Boolean = false,
     @ColumnInfo(defaultValue = "1") val targetPomodoros: Int = 1,
     @ColumnInfo(defaultValue = "0") val completedPomodoros: Int = 0,
+    @ColumnInfo(defaultValue = "0") val habitGoalEnabled: Boolean = false,
 )
 
 @Serializable

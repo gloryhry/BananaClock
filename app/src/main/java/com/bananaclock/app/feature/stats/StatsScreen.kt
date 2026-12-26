@@ -43,6 +43,7 @@ import com.bananaclock.app.core.util.PosterRenderer
 import com.bananaclock.app.core.util.formatTaskWithSubtask
 import com.bananaclock.app.data.local.entity.FocusRecordEntity
 import com.bananaclock.app.data.local.entity.SleepCheckinEntity
+import com.bananaclock.app.data.local.entity.TodoItemEntity
 import com.bananaclock.app.feature.achievement.AchievementScreen
 import java.time.Duration
 import java.time.Instant
@@ -898,6 +899,23 @@ private fun RecordEditor(
     var reason by rememberSaveable { mutableStateOf(original?.interruptionReason.orEmpty()) }
     var collection by rememberSaveable { mutableStateOf(original?.collectionId ?: data.filter.orEmpty()) }
     val collectionName = data.collections[collection] ?: original?.collectionNameSnapshot ?: "默认待办集"
+    var linking by rememberSaveable { mutableStateOf(false) }
+    var parentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var childId by rememberSaveable { mutableStateOf<String?>(null) }
+    var collectionKey by rememberSaveable { mutableStateOf("") }
+    fun chooseParent(task: TodoItemEntity?) {
+        parentId = task?.id
+        collectionKey = task?.collectionId.orEmpty()
+        childId = null
+    }
+    val tasks = if (linking) vm.backfillTasks.collectAsStateWithLifecycle().value else null
+    val parent = tasks?.byId?.get(parentId.orEmpty())?.takeIf {
+        it.collectionId.orEmpty() == collectionKey && (data.filter == null || data.filter == collectionKey)
+    }
+    val children = tasks?.byParent?.get(parent?.id.orEmpty()).orEmpty()
+    // A disappeared child must not implicitly become a parent-only backfill.
+    val childMissing = childId != null && children.none { it.id == childId }
+    val link = if (parent != null && !childMissing) BackfillLink(parent.id, childId, collectionKey) else null
     val span = end - start
     val unchangedSpan = original != null && span == original.endTimeMillis - original.startTimeMillis
     val seconds = if (original != null && unchangedSpan) original.actualDurationSec else span / 1_000L
@@ -907,16 +925,53 @@ private fun RecordEditor(
         else -> null
     }
     TomatoBottomSheet(if (original == null) "补记专注" else "编辑专注记录", dismiss) {
-        TomatoInputField(name, { name = it }, "任务名称（母任务）")
-        TomatoInputField(subName, { subName = it }, "子任务名称（选填）")
-        if (original == null && data.filter == null) {
-            Caption("所属待办集")
-            ChipStrip {
-                data.activeCollections.forEach { (id, title) ->
-                    TomatoTagChip(title, collection == id, { collection = id }, Modifier.widthIn(max = 200.dp))
+        if (original == null) {
+            TomatoSegmentBar(listOf("手动填写", "关联已有任务"), if (linking) 1 else 0, { index ->
+                linking = index == 1
+                if (!linking) chooseParent(null)
+            })
+        }
+        if (!linking) {
+            TomatoInputField(name, { name = it }, "任务名称（母任务）")
+            TomatoInputField(subName, { subName = it }, "子任务名称（选填）")
+            if (original == null && data.filter == null) {
+                Caption("所属待办集")
+                ChipStrip {
+                    data.activeCollections.forEach { (id, title) ->
+                        TomatoTagChip(title, collection == id, { collection = id }, Modifier.widthIn(max = 200.dp))
+                    }
+                }
+            } else Caption("待办集 · $collectionName")
+        } else if (tasks == null) {
+            Caption("正在加载任务…")
+        } else if (parent == null) {
+            if (parentId != null) Text("母任务已变更，请重新选择", color = BananaTheme.colors.danger)
+            BackfillParentPicker(data, tasks, ::chooseParent)
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(parent.title, style = MaterialTheme.typography.titleMedium)
+                    Caption(parent.backfillDetail(data, tasks))
+                }
+                TextButton({ chooseParent(null) }) { Text("更换母任务") }
+            }
+            if (childMissing) Text("子任务已变更，请重新选择", color = BananaTheme.colors.danger)
+            if (children.isNotEmpty() || childMissing) {
+                Caption("子任务（选填）")
+                val counts = remember(children) { children.groupingBy { it.title }.eachCount() }
+                LazyColumn(Modifier.heightIn(max = 208.dp)) {
+                    item { BackfillOption("仅记给母任务", selected = childId == null) { childId = null } }
+                    items(children, key = { it.id }) { child ->
+                        val label = buildString {
+                            if (counts.getValue(child.title) > 1) append("#${child.id.takeLast(6)} · ")
+                            append(child.title)
+                            if (child.isCompleted) append(" · 已完成")
+                        }
+                        BackfillOption(label, selected = childId == child.id) { childId = child.id }
+                    }
                 }
             }
-        } else Caption("待办集 · $collectionName")
+        }
         DateTimeField("开始", start, data.zone) { next ->
             if (!endPicked) end += next - start
             start = next
@@ -929,10 +984,57 @@ private fun RecordEditor(
         if (original?.status == "INTERRUPTED") TomatoInputField(reason, { reason = it }, "打断原因（选填）")
         TomatoInputField(note, { note = it }, "写下心得（选填）", singleLine = false)
         TomatoPrimaryButton(if (saving) "正在保存…" else if (original == null) "保存补记" else "保存更改",
-            enabled = !saving && name.isNotBlank() && error == null) {
-            if (original == null) vm.backfill(name, start, end, note, collection, collectionName, subName)
-            else vm.edit(original, name, start, end, note, reason, subName)
+            enabled = !saving && error == null && (if (linking) link != null else name.isNotBlank())) {
+            if (original != null) vm.edit(original, name, start, end, note, reason, subName)
+            else if (!linking || link != null) vm.backfill(name, start, end, note, collection, collectionName, subName, link)
         }
+    }
+}
+
+private fun TodoItemEntity.backfillDetail(data: StatsSnapshot, tasks: BackfillTasks) = buildString {
+    val duplicate = title in tasks.duplicateTitles
+    if (duplicate) append("#${id.takeLast(6)} · ")
+    append(data.collections[collectionId.orEmpty()] ?: "历史待办集")
+    if (isCompleted) append(" · 已完成")
+    if (duplicate && note.isNotBlank()) append(" · $note")
+}
+
+@Composable
+private fun BackfillParentPicker(data: StatsSnapshot, tasks: BackfillTasks, onChoose: (TodoItemEntity) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    val scope = data.filter ?: folder
+    val matches = remember(tasks, query, scope) { tasks.search(query, scope) }
+    TomatoInputField(query, { query = it }, "搜索母任务")
+    if (data.filter == null) {
+        ChipStrip {
+            TomatoTagChip("全部待办集", folder == null, { folder = null })
+            data.activeCollections.forEach { (id, name) ->
+                TomatoTagChip(name, folder == id, { folder = id }, Modifier.widthIn(max = 200.dp))
+            }
+        }
+    } else Caption("待办集 · ${data.filterName}")
+    if (matches.isEmpty()) Caption("没有匹配的任务")
+    else LazyColumn(Modifier.heightIn(max = 216.dp)) {
+        items(matches, key = { it.id }) { task ->
+            BackfillOption(task.title, task.backfillDetail(data, tasks)) { onChoose(task) }
+        }
+    }
+}
+
+@Composable
+private fun BackfillOption(title: String, detail: String? = null, selected: Boolean = false, choose: () -> Unit) {
+    val c = BananaTheme.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+        .background(if (selected) c.accentSoft else Color.Transparent)
+        .selectable(selected, role = Role.RadioButton, onClick = choose).padding(12.dp, 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, color = if (selected) c.accent else c.textPrimary)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = c.textSecondary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) Icon(Icons.Rounded.Check, null, tint = c.accent)
     }
 }
 

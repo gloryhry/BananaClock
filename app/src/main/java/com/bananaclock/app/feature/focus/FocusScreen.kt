@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,8 @@ import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimerState
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.core.theme.BananaTheme
+import com.bananaclock.app.core.util.progress
+import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.feature.lock.LockPermissionHelper
 import java.io.File
@@ -152,6 +155,13 @@ private fun RunningFocus(
     val backdrop = FocusBackdropPresets.find { it.key == scene } ?: FocusBackdropPresets.first()
     val image = images.find { it.id == scene }
     val style = settings.focusClockStyle
+    val context = LocalContext.current
+    val timed = state.mode == TimingMode.COUNTDOWN || state.mode == TimingMode.COUNTUP
+    val keepOn = settings.focusKeepScreenOn
+    val toggleKeepOn = {
+        viewModel.setKeepScreenOn(!keepOn)
+        Toast.makeText(context, if (keepOn) "已关闭屏幕常亮" else "已开启屏幕常亮", Toast.LENGTH_SHORT).show()
+    }
     val soundOn = volumes.any { it.value > 0f } || audioId != null
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(backdrop.colors))) {
@@ -159,59 +169,73 @@ private fun RunningFocus(
                 AsyncImage(File(image.localFilePath), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             }
             Box(Modifier.matchParentSize().background(Color.Black.copy(if (image != null) .49f else .09f)))
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    TomatoIcon(Icons.Rounded.KeyboardArrowDown, "收起专注", onMinimize)
-                    Row(Modifier.clip(CircleShape).clickable(role = Role.Button) { panel = Panel.LOCK }
-                        .padding(vertical = 7.dp).background(Color.White.copy(.14f), CircleShape).padding(14.dp, 7.dp),
-                        Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                        Icon(if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, null, Modifier.size(15.dp))
-                        Text(when {
-                            !locked -> "学霸模式 · 未开启"
-                            state.strictMode -> "严格锁机中"
-                            else -> "学霸模式 · 已开启"
-                        }, fontSize = 13.sp, lineHeight = 18.sp)
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                val compact = maxWidth < 336.dp || LocalDensity.current.fontScale > 1.25f
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        TomatoIcon(Icons.Rounded.KeyboardArrowDown, "收起专注", onMinimize)
+                        Row(Modifier.weight(1f, fill = false).clip(CircleShape).clickable(role = Role.Button) { panel = Panel.LOCK }
+                            .padding(vertical = 7.dp).background(Color.White.copy(.14f), CircleShape).padding(14.dp, 7.dp),
+                            Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                            Icon(if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, null, Modifier.size(15.dp))
+                            Text(when {
+                                !locked -> "学霸模式 · 未开启"
+                                state.strictMode -> "严格锁机中"
+                                else -> "学霸模式 · 已开启"
+                            }, fontSize = 13.sp, lineHeight = 18.sp)
+                        }
+                        if (timed && compact) {
+                            IconToggleButton(keepOn, { toggleKeepOn() }) {
+                                Icon(if (keepOn) Icons.Rounded.WbSunny else Icons.Rounded.BrightnessLow,
+                                    "屏幕常亮", tint = Color.White.copy(if (keepOn) 1f else .65f))
+                            }
+                        }
+                        TomatoIcon(Icons.Rounded.Palette, "时钟样式与专注背景") { panel = Panel.SCENE }
                     }
-                    TomatoIcon(Icons.Rounded.Palette, "时钟样式与专注背景") { panel = Panel.SCENE }
-                }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val diameter = minOf(maxWidth, (maxHeight * .58f).coerceIn(202.dp, 314.dp))
-                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
-                        .padding(vertical = 10.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-                        Alignment.CenterHorizontally) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            PulseDot(Color.White, state.running)
-                            Text(if (state.paused) "已暂停" else "专注中", fontSize = 13.sp)
-                            ChainPosition(state)
-                        }
-                        Text(state.taskTitle, Modifier.padding(horizontal = 12.dp), fontSize = 23.sp, lineHeight = 31.sp,
-                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        TimerFace(state, style, Modifier.size(diameter).clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = "更换时钟样式") { panel = Panel.SCENE })
-                        if (motto.isNotBlank() && motto.trimEnd('。') != quote.trimEnd('。')) {
-                            Text(motto, Modifier.padding(horizontal = 18.dp), fontSize = 14.sp, textAlign = TextAlign.Center,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis, color = Color.White.copy(.85f))
-                        }
-                        Row(Modifier.widthIn(max = 440.dp).clip(CardShape).clickable(role = Role.Button,
-                            onClickLabel = "换一句", onClick = { viewModel.nextQuote() }).padding(14.dp, 12.dp),
-                            Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                            Text(quote.ifBlank { motto.ifBlank { TomatoQuotes.first() } }, Modifier.weight(1f, fill = false),
-                                color = Color.White.copy(.93f), fontSize = 14.sp, textAlign = TextAlign.Center,
-                                maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Rounded.Refresh, "换一句", Modifier.size(16.dp), Color.White.copy(.76f))
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val diameter = minOf(maxWidth, (maxHeight * .58f).coerceIn(202.dp, 314.dp))
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                            .padding(vertical = 10.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                            Alignment.CenterHorizontally) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PulseDot(Color.White, state.running)
+                                Text(if (state.paused) "已暂停" else "专注中", fontSize = 13.sp)
+                                ChainPosition(state)
+                            }
+                            Text(state.taskTitle, Modifier.padding(horizontal = 12.dp), fontSize = 23.sp, lineHeight = 31.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                            state.taskId?.let { parentId ->
+                                key(state.focusRecordId) { LiveTaskProgress(parentId, state, viewModel) }
+                            }
+                            TimerFace(state, style, Modifier.size(diameter).clip(CircleShape)
+                                .clickable(role = Role.Button, onClickLabel = "更换时钟样式") { panel = Panel.SCENE })
+                            if (motto.isNotBlank() && motto.trimEnd('。') != quote.trimEnd('。')) {
+                                Text(motto, Modifier.padding(horizontal = 18.dp), fontSize = 14.sp, textAlign = TextAlign.Center,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = Color.White.copy(.85f))
+                            }
+                            Row(Modifier.widthIn(max = 440.dp).clip(CardShape).clickable(role = Role.Button,
+                                onClickLabel = "换一句", onClick = { viewModel.nextQuote() }).padding(14.dp, 12.dp),
+                                Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+                                Text(quote.ifBlank { motto.ifBlank { TomatoQuotes.first() } }, Modifier.weight(1f, fill = false),
+                                    color = Color.White.copy(.93f), fontSize = 14.sp, textAlign = TextAlign.Center,
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Rounded.Refresh, "换一句", Modifier.size(16.dp), Color.White.copy(.76f))
+                            }
                         }
                     }
-                }
-                Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().clip(RoundedCornerShape(30.dp))
-                    .background(Color.White.copy(.12f)).border(1.dp, Color.White.copy(.15f), RoundedCornerShape(30.dp))
-                    .padding(4.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Control(Icons.Rounded.GraphicEq, "白噪音", soundOn) { panel = Panel.SOUND }
-                    Control(Icons.Rounded.EditNote, "笔记", state.liveNote.isNotBlank()) { panel = Panel.NOTE }
-                    Control(if (state.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        if (state.paused) "继续" else "暂停", selected = true, primary = true) { viewModel.pauseOrResume() }
-                    Control(Icons.Rounded.AccessTime, "翻页钟", onClick = onOpenFlipClock)
-                    Control(Icons.Rounded.Stop, "结束") { panel = Panel.FINISH }
+                    Row(Modifier.widthIn(max = 470.dp).fillMaxWidth().clip(RoundedCornerShape(30.dp))
+                        .background(Color.White.copy(.12f)).border(1.dp, Color.White.copy(.15f), RoundedCornerShape(30.dp))
+                        .padding(4.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (timed && !compact) {
+                            Control(Icons.Rounded.WbSunny, "常亮", keepOn, isSwitch = true, onClick = toggleKeepOn)
+                        }
+                        Control(Icons.Rounded.GraphicEq, "白噪音", soundOn) { panel = Panel.SOUND }
+                        Control(Icons.Rounded.EditNote, "笔记", state.liveNote.isNotBlank()) { panel = Panel.NOTE }
+                        Control(if (state.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            if (state.paused) "继续" else "暂停", selected = true, primary = true) { viewModel.pauseOrResume() }
+                        Control(Icons.Rounded.AccessTime, "翻页钟", onClick = onOpenFlipClock)
+                        Control(Icons.Rounded.Stop, "结束") { panel = Panel.FINISH }
+                    }
                 }
             }
         }
@@ -231,6 +255,24 @@ private fun RunningFocus(
         Panel.LOCK -> LockSheet(locked, state.strictMode, dismiss) { viewModel.toggleLock() }
         Panel.FINISH -> FocusFinishSheet(state, viewModel, dismiss)
         null -> Unit
+    }
+}
+
+@Composable
+private fun LiveTaskProgress(parentId: String, state: TimerState, viewModel: FocusTimerViewModel) {
+    val history = remember(viewModel, parentId, state.focusRecordId) {
+        viewModel.focusHistory(parentId, state.focusRecordId)
+    }.collectAsStateWithLifecycle(initialValue = null).value ?: return
+    val (task, durations) = history
+    val progress = durations.progress(task, state.elapsedSeconds)
+    val parentLabel = if (state.subTodoId == null) "累计专注" else "母任务进度"
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        state.subTodoId?.let { id ->
+            val childSeconds = durations.seconds(parentId, id) + state.elapsedSeconds
+            Text("子任务累计 ${taskDurationText(childSeconds)}", fontSize = 14.sp, textAlign = TextAlign.Center)
+        }
+        Text("$parentLabel ${progress.label()}", fontSize = 14.sp, textAlign = TextAlign.Center,
+            color = Color.White.copy(.94f))
     }
 }
 
@@ -300,9 +342,12 @@ private fun TimerFace(state: TimerState, style: String, modifier: Modifier = Mod
 
 @Composable
 private fun RowScope.Control(
-    icon: ImageVector, label: String, selected: Boolean = false, primary: Boolean = false, onClick: () -> Unit,
+    icon: ImageVector, label: String, selected: Boolean = false, primary: Boolean = false,
+    isSwitch: Boolean = false, onClick: () -> Unit,
 ) {
-    Column(Modifier.weight(1f).clip(CardShape).clickable(role = Role.Button, onClick = onClick).padding(vertical = 3.dp),
+    val action = if (isSwitch) Modifier.toggleable(selected, role = Role.Switch) { onClick() }
+        else Modifier.clickable(role = Role.Button, onClick = onClick)
+    Column(Modifier.weight(1f).clip(CardShape).then(action).padding(vertical = 3.dp),
         Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         Box(Modifier.size(if (primary) 54.dp else 42.dp).background(if (selected) Color.White else Color.White.copy(.14f), CircleShape),
             Alignment.Center) {

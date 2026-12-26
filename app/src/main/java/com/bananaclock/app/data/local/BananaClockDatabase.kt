@@ -11,7 +11,7 @@ import com.bananaclock.app.data.local.entity.*
     entities = [TodoCollectionEntity::class, TodoItemEntity::class, SubTodoItemEntity::class, FocusRecordEntity::class,
         LockScheduleEntity::class, FuturePlanEntity::class, SleepCheckinEntity::class, AchievementUnlockEntity::class,
         StudyRoomEntity::class, StudyRoomMemberEntity::class, CustomMediaAssetEntity::class],
-    version = 3, exportSchema = true,
+    version = 4, exportSchema = true,
 )
 abstract class BananaClockDatabase : RoomDatabase() {
     abstract fun todoCollectionDao(): TodoCollectionDao
@@ -51,5 +51,12 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
             WHERE isDeleted = 0 AND id IN (
                 SELECT todoId FROM sub_todo_items WHERE isDeleted = 0 GROUP BY todoId HAVING MIN(isCompleted) = 1
             )""")
+    }
+}
+
+// Legacy habits also carry a default goalTargetMinutes of 600, but never opted in.
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE todo_items ADD COLUMN habitGoalEnabled INTEGER NOT NULL DEFAULT 0")
     }
 }

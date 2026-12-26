@@ -2,6 +2,9 @@ package com.bananaclock.app.data.sync
 
 import android.content.Context
 import android.net.Uri
+import com.bananaclock.app.core.util.TaskDurations
+import com.bananaclock.app.core.util.focusGoalMinutes
+import kotlinx.coroutines.flow.first
 import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.bananaclock.app.data.local.BananaClockDatabase
@@ -64,8 +67,10 @@ class LocalBackupManager @Inject constructor(private val database: BananaClockDa
             }
             else -> buildString {
                 append("\uFEFF任务,类型,完成,目标分钟,累计分钟\r\n")
+                val durations = TaskDurations.from(database.focusRecordDao().observeTaskDurations().first())
                 database.todoItemDao().getAllRaw().filterNot { it.isDeleted }.forEach { row ->
-                    append(listOf(row.title, row.type, row.isCompleted.toString(), row.goalTargetMinutes.toString(), row.accumulatedMinutes.toString()).joinToString(",") { csv(it) }).append("\r\n")
+                    append(listOf(row.title, row.type, row.isCompleted.toString(), row.focusGoalMinutes()?.toString().orEmpty(),
+                        (durations.seconds(row.id) / 60).toString()).joinToString(",") { csv(it) }).append("\r\n")
                 }
             }
         }

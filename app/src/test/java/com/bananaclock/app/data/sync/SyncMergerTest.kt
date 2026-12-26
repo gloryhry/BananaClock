@@ -1,6 +1,7 @@
 package com.bananaclock.app.data.sync
 
 import com.bananaclock.app.data.local.entity.FuturePlanEntity
+import com.bananaclock.app.data.local.entity.FocusRecordEntity
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoItemEntity
 import org.junit.Assert.assertEquals
@@ -9,6 +10,18 @@ import org.junit.Test
 
 class SyncMergerTest {
     private fun item(id: String, updated: Long, deleted: Boolean = false) = FuturePlanEntity(id = id, title = "item-$updated", targetEpochDay = 1, updatedAt = updated, isDeleted = deleted)
+    @Test fun syncPreservesHabitOptInAndCountsLinkedBackfillOnlyOnce() {
+        val habit = TodoItemEntity(id = "task", title = "阅读", type = "HABIT", updatedAt = 1)
+        val linked = FocusRecordEntity(id = "linked", todoId = habit.id, todoTitleSnapshot = habit.title,
+            subTodoId = "child", subTodoTitleSnapshot = "第一章", startTimeMillis = 0, endTimeMillis = 61000,
+            plannedDurationSec = 61, actualDurationSec = 61, focusDayEpochDay = 0, status = "MANUAL_BACKFILL")
+        val old = SyncSnapshot(todos = listOf(habit), focusRecords = listOf(linked))
+        val newer = old.copy(todos = listOf(habit.copy(habitGoalEnabled = true, updatedAt = 2)))
+        val result = SyncMerger.merge(old, newer)
+        assertTrue(result.todos.single().habitGoalEnabled)
+        assertEquals(linked, result.focusRecords.single())
+    }
+
     @Test fun newerTimestampWins() {
         val result = SyncMerger.merge(SyncSnapshot(futurePlans = listOf(item("a", 1))), SyncSnapshot(futurePlans = listOf(item("a", 2))))
         assertEquals("item-2", result.futurePlans.single().title)

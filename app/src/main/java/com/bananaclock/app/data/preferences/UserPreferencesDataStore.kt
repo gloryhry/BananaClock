@@ -40,6 +40,7 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         val todoSortMode = stringPreferencesKey("todo_sort_mode")
         val showFuturePaperTab = booleanPreferencesKey("show_future_paper_tab")
         val showStudyRoomTab = booleanPreferencesKey("show_study_room_tab")
+        val focusKeepScreenOn = booleanPreferencesKey("focus_keep_screen_on")
         val focusClockStyle = stringPreferencesKey("focus_clock_style")
         val flipClockPrimaryMode = stringPreferencesKey("flip_clock_primary_mode")
         val flipClockShowSeconds = booleanPreferencesKey("flip_clock_show_seconds")
@@ -72,6 +73,7 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         todoSortMode = prefs[Keys.todoSortMode] ?: "MANUAL",
         showFuturePaperTab = prefs[Keys.showFuturePaperTab] ?: true,
         showStudyRoomTab = prefs[Keys.showStudyRoomTab] ?: false,
+        focusKeepScreenOn = prefs[Keys.focusKeepScreenOn] ?: true,
         focusClockStyle = prefs[Keys.focusClockStyle] ?: "RING",
         flipClockPrimaryMode = prefs[Keys.flipClockPrimaryMode] ?: "POMODORO",
         flipClockShowSeconds = prefs[Keys.flipClockShowSeconds] ?: false,
@@ -106,6 +108,7 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
                 prefs[Keys.todoSortMode] = next.todoSortMode
                 prefs[Keys.showFuturePaperTab] = next.showFuturePaperTab
                 prefs[Keys.showStudyRoomTab] = next.showStudyRoomTab
+                prefs[Keys.focusKeepScreenOn] = next.focusKeepScreenOn
                 prefs[Keys.focusClockStyle] = next.focusClockStyle
                 prefs[Keys.flipClockPrimaryMode] = next.flipClockPrimaryMode
                 prefs[Keys.flipClockShowSeconds] = next.flipClockShowSeconds
@@ -141,6 +144,7 @@ data class UserSettings(
     val todoSortMode: String = "MANUAL",
     val showFuturePaperTab: Boolean = true,
     val showStudyRoomTab: Boolean = false,
+    val focusKeepScreenOn: Boolean = true,
     val focusClockStyle: String = "RING",
     val flipClockPrimaryMode: String = "POMODORO",
     val flipClockShowSeconds: Boolean = false,

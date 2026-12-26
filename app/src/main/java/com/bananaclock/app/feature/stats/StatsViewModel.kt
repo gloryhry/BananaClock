@@ -147,6 +147,12 @@ class StatsViewModel @Inject constructor(
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    // Subscribe only while linking a new record, not when rendering the stats charts.
+    internal val backfillTasks: StateFlow<BackfillTasks?> = combine(
+        database.todoItemDao().observeAll(), database.subTodoDao().observeAllActive(),
+    ) { tasks, children -> BackfillTasks(tasks, children) }
+        .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val busy = MutableStateFlow(false)
     internal val saving = busy.asStateFlow()
     private val results = Channel<StatsEditResult>(Channel.BUFFERED)
@@ -161,6 +167,8 @@ class StatsViewModel @Inject constructor(
                 StatsEditResult(message, true, day)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: StaleBackfillLink) {
+                StatsEditResult("关联任务已变更，请重新选择母任务或子任务", false)
             } catch (_: StaleRecord) {
                 StatsEditResult("这条记录已变更，请重新打开后编辑", false)
             } catch (_: IllegalArgumentException) {
@@ -174,20 +182,21 @@ class StatsViewModel @Inject constructor(
         }
     }
 
-    fun backfill(
+    internal fun backfill(
         title: String, startMillis: Long, endMillis: Long, note: String,
         collectionId: String? = null, collectionName: String = "默认待办集", subTitle: String? = null,
+        link: BackfillLink? = null,
     ) = change("已补记专注") {
         val duration = (endMillis - startMillis) / 1_000L
-        require(title.isNotBlank() && duration > 0 && endMillis <= System.currentTimeMillis())
+        require(duration > 0 && endMillis <= System.currentTimeMillis())
         val day = FocusDayCalculator.focusDayEpochDay(startMillis, preferences.settings.first().focusCutoff)
-        dao.upsert(FocusRecordEntity(
+        database.insertBackfill(FocusRecordEntity(
             todoTitleSnapshot = title.trim(), subTodoTitleSnapshot = subTitle?.trim()?.takeIf(String::isNotEmpty),
             timingMode = "COUNTUP", startTimeMillis = startMillis,
             endTimeMillis = endMillis, plannedDurationSec = duration, actualDurationSec = duration,
             focusDayEpochDay = day, status = "MANUAL_BACKFILL", insightNote = note.trim(),
             collectionId = collectionId?.takeIf { it.isNotEmpty() }, collectionNameSnapshot = collectionName,
-        ))
+        ), link)
         day
     }
 

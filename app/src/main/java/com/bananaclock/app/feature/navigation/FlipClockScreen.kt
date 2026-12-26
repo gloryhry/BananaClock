@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -110,15 +109,11 @@ private tailrec fun Context.hostActivity(): Activity? = when (this) {
 @Composable
 private fun LandscapeClockWindow() {
     val activity = LocalContext.current.hostActivity()
-    val view = LocalView.current
     // Preserve the pre-clock value across activity recreation, not the requested landscape value.
     val originalOrientation = rememberSaveable { activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    DisposableEffect(activity, view) {
-        val keepOn = view.keepScreenOn
-        view.keepScreenOn = true
+    DisposableEffect(activity) {
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         onDispose {
-            view.keepScreenOn = keepOn
             if (activity != null && !activity.isChangingConfigurations) activity.requestedOrientation = originalOrientation
         }
     }

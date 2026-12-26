@@ -55,6 +55,10 @@ import coil3.compose.AsyncImage
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.theme.BananaTheme
+import com.bananaclock.app.core.util.TaskProgress
+import com.bananaclock.app.core.util.TaskDurations
+import com.bananaclock.app.core.util.progress
+import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.core.util.RepeatRuleCalculator
@@ -180,6 +184,7 @@ internal fun ColumnScope.TodoList(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val children by viewModel.subTodosMap.collectAsStateWithLifecycle()
     val images by viewModel.customImages.collectAsStateWithLifecycle()
+    val durations by viewModel.durations.collectAsStateWithLifecycle()
     val photos = remember(images) { images.associateBy { "custom:${it.id}" } }
     val names = remember(collections) { collections.associate { it.id to it.name } }
     val (completed, pending) = remember(tasks) { tasks.partition { it.isCompleted } }
@@ -206,7 +211,7 @@ internal fun ColumnScope.TodoList(
         items(rows, key = { it.id }) { task ->
             SwipeableTodo(task, Modifier.animateItem(), onToggle = { requestToggle(task) }, onOpen = { actionId = task.id }) {
                 TodoGradientCard(task, names[task.collectionId], photos[task.customBackgroundUri], compact,
-                    children[task.id].orEmpty(), onToggleChild = viewModel::toggleSubTodo,
+                    children[task.id].orEmpty(), durations, onToggleChild = viewModel::toggleSubTodo,
                     onStartChild = { child -> start(FocusTarget(task, child)) },
                     onToggle = { requestToggle(task) }, open = { actionId = task.id }, start = { requestStart(task) })
             }
@@ -255,7 +260,8 @@ internal fun ColumnScope.TodoList(
                     startChain(targets)
                 }
                 targets.forEach { target ->
-                    TomatoSettingRow(Icons.Rounded.PlayCircle, target.displayTitle) {
+                    val seconds = durations.seconds(task.id, target.subTodo?.id)
+                    TomatoSettingRow(Icons.Rounded.PlayCircle, target.displayTitle, subtitle = "已专注 ${taskDurationText(seconds)}") {
                         focusPickerId = null
                         start(target)
                     }
@@ -401,7 +407,7 @@ internal fun TodoCheck(checked: Boolean, title: String, onCover: Boolean = false
 @Composable
 private fun TodoGradientCard(
     item: TodoItemEntity, collection: String?, photo: CustomMediaAssetEntity?, compact: Boolean,
-    children: List<SubTodoItemEntity>, onToggleChild: (SubTodoItemEntity) -> Unit,
+    children: List<SubTodoItemEntity>, durations: TaskDurations, onToggleChild: (SubTodoItemEntity) -> Unit,
     onStartChild: (SubTodoItemEntity) -> Unit, onToggle: () -> Unit, open: () -> Unit, start: () -> Unit,
 ) {
     val c = BananaTheme.colors
@@ -425,7 +431,7 @@ private fun TodoGradientCard(
                             fontWeight = FontWeight.SemiBold, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                             textDecoration = if (item.isCompleted) TextDecoration.LineThrough else null)
                     }
-                    TodoMetadata(item, collection, compact, secondary, accent)
+                    TodoMetadata(item, collection, compact, secondary, accent, durations.progress(item))
                 }
                 if (item.isCompleted) {
                     Text("已完成", Modifier.padding(end = 6.dp), color = secondary, fontSize = 12.sp)
@@ -456,9 +462,13 @@ private fun TodoGradientCard(
                             key(child.id) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TodoCheck(child.isCompleted, child.title, !compact) { onToggleChild(child) }
-                                    Text(child.title, Modifier.weight(1f), fontSize = 14.sp,
-                                        color = if (child.isCompleted) secondary else main,
-                                        textDecoration = if (child.isCompleted) TextDecoration.LineThrough else null)
+                                    Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                        Text(child.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            color = if (child.isCompleted) secondary else main,
+                                            textDecoration = if (child.isCompleted) TextDecoration.LineThrough else null)
+                                        Text("已专注 ${taskDurationText(durations.seconds(item.id, child.id))}",
+                                            color = secondary, fontSize = 12.sp, lineHeight = 16.sp)
+                                    }
                                     if (!child.isCompleted) {
                                         IconButton(onClick = { onStartChild(child) }) {
                                             Icon(Icons.Rounded.PlayCircle, "开始专注：${item.title} · ${child.title}", tint = accent)
@@ -475,17 +485,13 @@ private fun TodoGradientCard(
 }
 
 @Composable
-private fun TodoMetadata(item: TodoItemEntity, collection: String?, compact: Boolean, ink: Color, accent: Color) {
+private fun TodoMetadata(item: TodoItemEntity, collection: String?, compact: Boolean, ink: Color, accent: Color, progress: TaskProgress) {
     val timer = when (item.timingMode) {
         "COUNTUP" -> "正计时"
         "NO_TIMER" -> "不计时"
-        else -> if (compact) "${item.defaultDurationMinutes} 分" else "${item.defaultDurationMinutes} 分钟 · 倒计时"
+        else -> if (compact) "${item.defaultDurationMinutes} 分" else "${item.defaultDurationMinutes}分钟 · 倒计时"
     }
-    val extra = when (item.type) {
-        "HABIT" -> "习惯 · 连续 ${item.streakCount} 天"
-        "GOAL" -> "目标 ${item.accumulatedMinutes}/${item.goalTargetMinutes} 分钟"
-        else -> null
-    }
+    val extra = if (item.type == "HABIT") "习惯连续${item.streakCount}天" else null
     val target = item.targetPomodoros.coerceIn(1, 20)
     val pomodoros = "番茄 ${item.completedPomodoros}/$target"
     Text(listOfNotNull(timer, pomodoros, extra, collection).joinToString(" · "), color = ink,
@@ -495,8 +501,10 @@ private fun TodoMetadata(item: TodoItemEntity, collection: String?, compact: Boo
     if (repeat != null || reminder != null) {
         Text(listOfNotNull(repeat, reminder).joinToString(" · "), fontSize = 12.sp, lineHeight = 17.sp, color = ink)
     }
-    if (item.type == "GOAL") {
-        TomatoProgress(item.accumulatedMinutes.toFloat() / item.goalTargetMinutes.coerceAtLeast(1), accent)
+    Text("已专注 ${progress.label()}", color = ink, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val fraction = progress.fraction
+    if (fraction != null) {
+        TomatoProgress(fraction, accent)
     } else if (!compact && target > 1) {
         TomatoProgress(item.completedPomodoros.toFloat() / target, accent)
     }
@@ -511,8 +519,12 @@ private fun TodoEditorBottomSheet(
     update: (TodoItemEntity) -> Unit, dismiss: () -> Unit,
     save: (TodoItemEntity, List<SubTodoItemEntity>?) -> Unit,
 ) {
-    var hours by rememberSaveable { mutableStateOf((item.goalTargetMinutes / 60.0).toString().removeSuffix(".0")) }
-    val goal = hours.toDoubleOrNull()?.takeIf { it in (1.0 / 60)..100000.0 }?.let { (it * 60).roundToInt() }
+    val initialHours = (item.goalTargetMinutes / 60.0).toString().removeSuffix(".0")
+    var goalHours by rememberSaveable { mutableStateOf(initialHours) }
+    var habitHours by rememberSaveable { mutableStateOf(if (item.habitGoalEnabled) initialHours else "") }
+    val habit = item.type == "HABIT"
+    val hours = if (habit) habitHours else goalHours
+    val goal = hours.trim().toDoubleOrNull()?.takeIf { it in (1.0 / 60)..100000.0 }?.let { (it * 60).roundToInt() }
     // Layer only edited rows over Room. A late first emission must not erase new input, and
     // adding a child before that emission must not turn existing siblings into deletions.
     var changes by rememberTodoDraft<Map<String, SubTodoItemEntity>>(emptyMap())
@@ -523,11 +535,13 @@ private fun TodoEditorBottomSheet(
             rows.values.filterNot { it.isDeleted }
         }
     }
-    val canSave = item.title.isNotBlank() && (item.type != "GOAL" || goal != null) && children.none { it.title.isBlank() }
+    val needsGoal = item.type == "GOAL" || (habit && hours.isNotBlank())
+    val canSave = item.title.isNotBlank() && (!needsGoal || goal != null) && children.none { it.title.isBlank() }
     val preset = resolveTodoCardPreset(item.customBackgroundUri, item.id)
     val submit = {
         val updated = item.copy(title = item.title.trim(), note = item.note.trim(),
-            goalTargetMinutes = if (item.type == "GOAL" && goal != null) goal else item.goalTargetMinutes,
+            goalTargetMinutes = if (needsGoal && goal != null) goal else item.goalTargetMinutes,
+            habitGoalEnabled = habit && goal != null,
             targetPomodoros = item.targetPomodoros.coerceIn(1, 20),
             customBackgroundUri = item.customBackgroundUri ?: "card:${preset.key}")
         save(updated, if (changes.isEmpty()) null else children.mapIndexed { index, child ->
@@ -543,9 +557,10 @@ private fun TodoEditorBottomSheet(
         TomatoInputField(item.title, { update(item.copy(title = it)) }, "待办名称")
         TomatoInputField(item.note, { update(item.copy(note = it)) }, "备注（选填）")
         TomatoSegmentBar(listOf("普通待办", "养成习惯", "定目标"), types.indexOf(item.type), { update(item.copy(type = types[it])) })
-        if (item.type == "GOAL") {
-            TomatoInputField(hours, { hours = it }, "例如 10", "目标总时长（小时）", keyboardType = KeyboardType.Decimal)
-            if (goal == null) Text("请输入有效时长，至少 1 分钟。", color = BananaTheme.colors.danger, fontSize = 12.sp)
+        if (item.type == "GOAL" || habit) {
+            TomatoInputField(hours, { if (habit) habitHours = it else goalHours = it }, "例如 10",
+                if (habit) "目标总时长（小时，选填）" else "目标总时长（小时）", keyboardType = KeyboardType.Decimal)
+            if (needsGoal && goal == null) Text("请输入有效时长，至少 1 分钟，最多 100000 小时。", color = BananaTheme.colors.danger, fontSize = 12.sp)
         }
         TomatoSegmentBar(listOf("倒计时", "正计时", "不计时"), modes.indexOf(item.timingMode), {
             update(item.copy(timingMode = modes[it]))

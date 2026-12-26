@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.Flow
     suspend fun getActiveTodosSnapshot(): List<TodoItemEntity>
     @Query("SELECT * FROM todo_items WHERE id = :id AND isDeleted = 0 LIMIT 1")
     suspend fun getById(id: String): TodoItemEntity?
+    @Query("SELECT * FROM todo_items WHERE id = :id AND isDeleted = 0 LIMIT 1")
+    fun observeById(id: String): Flow<TodoItemEntity?>
     @Query("UPDATE todo_items SET collectionId = NULL, updatedAt = :now WHERE collectionId = :collectionId AND isDeleted = 0")
     suspend fun clearCollection(collectionId: String, now: Long = System.currentTimeMillis())
     @Query("UPDATE todo_items SET accumulatedMinutes = accumulatedMinutes + :minutes, updatedAt = :now WHERE id = :id AND isDeleted = 0 AND type = 'GOAL'")
@@ -55,7 +57,20 @@ import kotlinx.coroutines.flow.Flow
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(item: SubTodoItemEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertAll(items: List<SubTodoItemEntity>)
 }
+
+data class TaskDurationRow(val todoId: String, val subTodoId: String?, val totalSeconds: Long)
+
+// Use record IDs for attribution even if a child has since been removed or renamed.
+private const val TASK_DURATIONS = """SELECT todoId, subTodoId, SUM(actualDurationSec) AS totalSeconds
+    FROM focus_records WHERE isDeleted = 0 AND todoId IS NOT NULL AND todoId != '' AND actualDurationSec > 0"""
+private const val GROUP_BY_TASK = " GROUP BY todoId, subTodoId"
+
 @Dao interface FocusRecordDao {
+    @Query(TASK_DURATIONS + GROUP_BY_TASK)
+    fun observeTaskDurations(): Flow<List<TaskDurationRow>>
+    @Query(TASK_DURATIONS + " AND todoId = :parentId AND id != :currentRecordId" + GROUP_BY_TASK)
+    fun observeTaskHistory(parentId: String, currentRecordId: String): Flow<List<TaskDurationRow>>
+
     @Query("SELECT * FROM focus_records WHERE isDeleted = 0 AND startTimeMillis >= :sinceMillis ORDER BY startTimeMillis DESC")
     suspend fun getRecordsSince(sinceMillis: Long): List<FocusRecordEntity>
     @Query("UPDATE focus_records SET insightNote = :note, updatedAt = :now WHERE id = :id AND isDeleted = 0")

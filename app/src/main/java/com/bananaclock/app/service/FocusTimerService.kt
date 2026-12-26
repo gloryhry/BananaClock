@@ -21,6 +21,7 @@ import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.feature.lock.LockPolicyStore
 import com.bananaclock.app.widget.WidgetRefreshHelper
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -155,7 +156,8 @@ class FocusTimerService : Service() {
     private fun startItem(item: FocusChainItem, queue: List<FocusChainItem>, index: Int) {
         sound = null
         baseMillis = 0
-        runTimer(TimerState(taskId = item.taskId.ifEmpty { null }, taskTitle = item.displayTitle, collectionId = item.collectionId,
+        runTimer(TimerState(focusRecordId = UUID.randomUUID().toString(),
+            taskId = item.taskId.ifEmpty { null }, taskTitle = item.displayTitle, collectionId = item.collectionId,
             parentTaskTitle = item.title, subTodoId = item.subTodoId, subTodoTitle = item.subTodoTitle,
             mode = item.mode, plannedDurationSeconds = item.durationSeconds, breakDurationSeconds = item.breakSeconds,
             remainingSeconds = if (item.mode == TimingMode.COUNTDOWN) item.durationSeconds else 0L,
@@ -237,7 +239,7 @@ class FocusTimerService : Service() {
         val record = if (elapsed >= 5L) {
             val cutoff = if (settings.midnightMode) settings.midnightCutoffMinutes else 0
             val name = state.collectionId?.let { database.todoCollectionDao().get(it)?.name }
-            FocusRecordEntity(todoId = state.taskId, todoTitleSnapshot = state.parentTaskTitle,
+            FocusRecordEntity(id = state.focusRecordId, todoId = state.taskId, todoTitleSnapshot = state.parentTaskTitle,
                 subTodoId = state.subTodoId, subTodoTitleSnapshot = state.subTodoTitle,
                 collectionId = state.collectionId, collectionNameSnapshot = name ?: "未分类",
                 timingMode = state.mode.name, startTimeMillis = state.startedAtMillis, endTimeMillis = end,

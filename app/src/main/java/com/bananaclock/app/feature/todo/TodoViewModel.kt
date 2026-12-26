@@ -1,6 +1,7 @@
 package com.bananaclock.app.feature.todo
 
 import androidx.lifecycle.ViewModel
+import com.bananaclock.app.core.util.TaskDurations
 import androidx.lifecycle.viewModelScope
 import com.bananaclock.app.data.local.dao.CustomMediaDao
 import com.bananaclock.app.data.local.dao.FuturePlanDao
@@ -33,6 +34,9 @@ class TodoViewModel @Inject constructor(
     private val sharing = SharingStarted.WhileSubscribed(5_000)
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
     val collections = repository.collectionFlow.stateIn(viewModelScope, sharing, emptyList())
+
+    val durations = repository.taskDurations.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, sharing, TaskDurations.from(emptyList()))
 
     val items: StateFlow<List<TodoItemEntity>> = combine(
         repository.todoFlow, settings.map { it.todoSortMode }.distinctUntilChanged(),

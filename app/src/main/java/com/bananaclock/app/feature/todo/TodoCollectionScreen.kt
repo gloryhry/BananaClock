@@ -29,6 +29,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.theme.BananaTheme
+import com.bananaclock.app.core.util.TaskDurations
+import com.bananaclock.app.core.util.progress
+import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
@@ -58,6 +61,7 @@ fun TodoCollectionScreen(
     val tasks by viewModel.items.collectAsStateWithLifecycle()
     val children by viewModel.subTodosMap.collectAsStateWithLifecycle()
     val images by viewModel.customImages.collectAsStateWithLifecycle()
+    val durations by viewModel.durations.collectAsStateWithLifecycle()
     val photos = remember(images) { images.associateBy { "custom:${it.id}" } }
     val unfiled = remember { TodoCollectionEntity(id = UNFILED, name = "未分类待办", colorHex = "#65788F", iconKey = "star") }
     val all = remember(groups) { listOf(unfiled) + groups }
@@ -118,7 +122,7 @@ fun TodoCollectionScreen(
                     val counts = remember(list, children) { countTaskUnits(list, children) }
                     val pending = remember(list, children) { expandPendingFocusTargets(list, children) }
                     val expanded = group.id !in collapsed
-                    CollectionBoardCard(group, photos[group.backgroundPosterKey], counts.total, pending, expanded,
+                    CollectionBoardCard(group, photos[group.backgroundPosterKey], counts.total, pending, durations, expanded,
                         open = { selectedId = group.id }, manage = { manage(group) },
                         togglePreview = { collapsed = if (expanded) collapsed + group.id else collapsed - group.id },
                         toggleTask = { target ->
@@ -147,7 +151,7 @@ fun TodoCollectionScreen(
 @Composable
 private fun CollectionBoardCard(
     group: TodoCollectionEntity, photo: CustomMediaAssetEntity?, total: Int, pending: List<FocusTarget>,
-    expanded: Boolean, open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
+    durations: TaskDurations, expanded: Boolean, open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
     toggleTask: (FocusTarget) -> Unit, start: (FocusTarget) -> Unit, startChain: () -> Unit,
 ) {
     val c = BananaTheme.colors
@@ -184,14 +188,18 @@ private fun CollectionBoardCard(
                             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TodoCheck(false, target.displayTitle) { toggleTask(target) }
                                 if (task.isPinned) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.padding(end = 4.dp).size(15.dp), c.accent)
-                                Text(target.displayTitle, Modifier.weight(1f), color = c.textPrimary, fontSize = 15.sp,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 val timer = when (task.timingMode) {
                                     "COUNTUP" -> "正计时"
                                     "NO_TIMER" -> "不计时"
                                     else -> "${task.defaultDurationMinutes} 分钟"
                                 }
-                                Text(timer, Modifier.padding(start = 8.dp), color = c.textSecondary, fontSize = 12.sp)
+                                val elapsed = target.subTodo?.let { taskDurationText(durations.seconds(task.id, it.id)) }
+                                    ?: durations.progress(task).label()
+                                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                                    Text(target.displayTitle, color = c.textPrimary, fontSize = 15.sp,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("$timer · 已专注 $elapsed", color = c.textSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                                }
                                 IconButton(onClick = { start(target) }) {
                                     Icon(Icons.Rounded.PlayCircle, "开始专注：${target.displayTitle}", tint = c.accent)
                                 }

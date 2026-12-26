@@ -48,6 +48,7 @@ data class TimerState(
     val liveNote: String = "",
     val completedSummary: FocusCompletionSummary? = null,
     val parentTaskTitle: String = taskTitle,
+    val focusRecordId: String = "",
     val subTodoId: String? = null,
     val subTodoTitle: String? = null,
 ) {

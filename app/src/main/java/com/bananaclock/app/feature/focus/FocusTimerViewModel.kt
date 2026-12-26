@@ -42,6 +42,9 @@ class FocusTimerViewModel @Inject constructor(
     val lockActive = FocusLockService.active
     private val sharing = SharingStarted.WhileSubscribed(5000)
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
+    // The UI keys this flow by the unique session, not by ticks or a mutable title.
+    fun focusHistory(parentId: String, recordId: String) = todoRepository.focusHistory(parentId, recordId)
+
     val summarySubTodo: StateFlow<SubTodoItemEntity?> = combine(
         state.map { it.completedSummary }.distinctUntilChanged(), subTodos.observeAllActive(),
     ) { summary, rows ->
@@ -136,6 +139,7 @@ class FocusTimerViewModel @Inject constructor(
     fun nextQuote() { quote.value = TomatoQuotes.filterNot { it == quote.value }.random() }
 
     private fun update(block: (UserSettings) -> UserSettings) { viewModelScope.launch { preferences.update(block) } }
+    fun setKeepScreenOn(enabled: Boolean) = update { it.copy(focusKeepScreenOn = enabled) }
     fun setClockStyle(style: String) = update { it.copy(focusClockStyle = style) }
     fun setFlipMode(mode: String) = update { it.copy(flipClockPrimaryMode = mode) }
     fun setFlipSeconds(show: Boolean) = update { it.copy(flipClockShowSeconds = show) }

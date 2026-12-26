@@ -3,6 +3,7 @@ package com.bananaclock.app.data.repository
 import android.content.Context
 import androidx.room.withTransaction
 import com.bananaclock.app.core.util.RepeatRuleCalculator
+import com.bananaclock.app.core.util.TaskDurations
 import com.bananaclock.app.data.local.BananaClockDatabase
 import com.bananaclock.app.data.local.dao.TodoCollectionDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
@@ -41,6 +42,11 @@ class TodoRepository @Inject constructor(
     // Serialize the commit AND its alarm side effects, including broadcasts and widget actions.
     private val scheduleLock = Mutex()
     val collectionFlow: Flow<List<TodoCollectionEntity>> = collections.observeAll()
+    val taskDurations = database.focusRecordDao().observeTaskDurations().map { TaskDurations.from(it) }
+    fun focusHistory(parentId: String, recordId: String) = combine(
+        todos.observeById(parentId), database.focusRecordDao().observeTaskHistory(parentId, recordId),
+    ) { task, rows -> task?.let { it to TaskDurations.from(rows) } }
+
     val subTodoFlow: Flow<List<SubTodoItemEntity>> = children.observeAllActive()
 
     // Backup/sync writes go directly to Room. Reconcile those changes while the screen is

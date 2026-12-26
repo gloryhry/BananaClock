@@ -25,6 +25,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.bananaclock.app.feature.focus.shouldKeepScreenOn
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +79,15 @@ fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?
     var isFocusOpen by rememberSaveable { mutableStateOf(false) }
     var isFlipClockOpen by rememberSaveable { mutableStateOf(false) }
     var showLock by rememberSaveable { mutableStateOf(false) }
+    // Both screens can be composed at once. Only the topmost one owns the display request.
+    if (shouldKeepScreenOn(timer, isFocusOpen, isFlipClockOpen, settings.focusKeepScreenOn)) {
+        val view = LocalView.current
+        LifecycleResumeEffect(view) {
+            val previous = view.keepScreenOn
+            view.keepScreenOn = true
+            onPauseOrDispose { view.keepScreenOn = previous }
+        }
+    }
     val holder = rememberSaveableStateHolder()
     fun showFocus(request: FocusLaunchRequest) {
         val active = FocusTimerRuntime.state.value.active
