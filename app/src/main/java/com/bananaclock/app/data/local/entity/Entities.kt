@@ -28,6 +28,9 @@ data class TodoItemEntity(
     @ColumnInfo(defaultValue = "1") val targetPomodoros: Int = 1,
     @ColumnInfo(defaultValue = "0") val completedPomodoros: Int = 0,
     @ColumnInfo(defaultValue = "0") val habitGoalEnabled: Boolean = false,
+    // Null is the legacy format: only goals and opted-in habits had a target.
+    val manualGoalEnabled: Boolean? = null,
+    val goalInputUnit: String? = null,
 )
 
 @Serializable
@@ -36,6 +39,7 @@ data class SubTodoItemEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(), val todoId: String, val title: String,
     val isCompleted: Boolean = false, val sortOrder: Int = 0, val updatedAt: Long = System.currentTimeMillis(), val isDeleted: Boolean = false,
     val goalTargetMinutes: Int? = null,
+    val goalInputUnit: String? = null,
 )
 
 @Serializable

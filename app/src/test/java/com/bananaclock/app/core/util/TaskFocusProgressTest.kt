@@ -23,7 +23,7 @@ class TaskFocusProgressTest {
             TaskDurationRow("p", "removed", 13020), TaskDurationRow("other", "a", 31),
         ))
         assertEquals(22020L, totals.seconds("p"))
-        assertEquals("6.1小时 / 30小时", totals.progress(task).label())
+        assertEquals("6.1小时 / 30小时", totals.progress(task, emptyList()).label())
         assertEquals(7200L, totals.seconds("p", "a"))
         assertEquals(31L, totals.seconds("other", "a"))
         assertEquals(0L, totals.seconds("p", "unknown"))
@@ -33,11 +33,11 @@ class TaskFocusProgressTest {
     @Test fun liveToSavedAndChangingGoalsPreserveActualSeconds() {
         val history = TaskDurations.from(listOf(TaskDurationRow("p", "a", 30)))
         val saved = TaskDurations.from(listOf(TaskDurationRow("p", "a", 61)))
-        assertEquals(history.progress(task, 31), saved.progress(task))
+        assertEquals(history.progress(task, emptyList(), 31), saved.progress(task, emptyList()))
         val newGoal = task.copy(type = "HABIT", habitGoalEnabled = true, goalTargetMinutes = 1, repeatRuleJson = "DAILY")
-        assertTrue(saved.progress(newGoal).reached)
-        assertEquals(61L, saved.progress(newGoal.copy(habitGoalEnabled = false)).seconds)
-        assertEquals(0L, history.progress(task.copy(id = "next")).seconds)
+        assertTrue(saved.progress(newGoal, emptyList()).reached)
+        assertEquals(61L, saved.progress(newGoal.copy(habitGoalEnabled = false), emptyList()).seconds)
+        assertEquals(0L, history.progress(task.copy(id = "next"), emptyList()).seconds)
     }
 
     @Test fun subtaskGoalsUseOnlyTheirOwnRecordedSecondsAndExactTarget() {
@@ -52,22 +52,25 @@ class TaskFocusProgressTest {
         assertEquals("0秒", durations.progress("missing", child).label())
     }
 
-    @Test fun subtaskGoalInputCanClearAndRejectsInvalidOrOutOfRangeValues() {
-        assertEquals(SubTodoGoalInput.Clear, parseSubTodoGoalInput("  "))
-        assertEquals(SubTodoGoalInput.Value(90), parseSubTodoGoalInput(" 90 "))
-        assertEquals(SubTodoGoalInput.Value(MAX_SUB_TODO_GOAL_MINUTES), parseSubTodoGoalInput("6000000"))
-        for (input in listOf("0", "-1", "1.5", "6000001", "not a number")) {
-            assertEquals(input, SubTodoGoalInput.Invalid, parseSubTodoGoalInput(input))
-        }
+    @Test fun parentUsesAllActiveChildGoalsWithoutChangingRecordedSeconds() {
+        val parent = task.copy(manualGoalEnabled = false)
+        val active = child.copy(goalTargetMinutes = 60, isCompleted = true)
+        val removed = child.copy(id = "old", isDeleted = true, goalTargetMinutes = 15)
+        val history = TaskDurations.from(listOf(TaskDurationRow("p", "old", 3599)))
+        val children = listOf(active, removed)
+        assertFalse(history.progress(parent, children).reached)
+        assertTrue(history.progress(parent, children, 1).reached)
+        assertEquals(TaskProgress(3599, null), history.progress(parent, listOf(removed)))
+        assertEquals(TaskProgress(3599, 108000), history.progress(task, children))
     }
 
     @Test fun onlyExplicitHabitGoalsUseLegacyMinuteField() {
         val habit = task.copy(type = "HABIT", goalTargetMinutes = 600)
-        assertNull(habit.focusGoalMinutes())
-        assertNull(task.copy(type = "NORMAL", habitGoalEnabled = true).focusGoalMinutes())
-        assertEquals(600, habit.copy(habitGoalEnabled = true).focusGoalMinutes())
-        assertNull(task.copy(goalTargetMinutes = 0).focusGoalMinutes())
-        assertEquals("0秒", TaskDurations.from(emptyList()).progress(habit).label())
+        assertNull(habit.manualGoalMinutes())
+        assertNull(task.copy(type = "NORMAL", habitGoalEnabled = true).manualGoalMinutes())
+        assertEquals(600, habit.copy(habitGoalEnabled = true).manualGoalMinutes())
+        assertNull(task.copy(goalTargetMinutes = 0).manualGoalMinutes())
+        assertEquals("0秒", TaskDurations.from(emptyList()).progress(habit, emptyList()).label())
     }
 
     @Test fun roundedValuesNeverAwardAnEarlyGoal() {

@@ -1,5 +1,6 @@
 package com.bananaclock.app.data.sync
 
+import com.bananaclock.app.core.util.resolveGoal
 import com.bananaclock.app.data.local.entity.FuturePlanEntity
 import com.bananaclock.app.data.local.entity.FocusRecordEntity
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
@@ -49,6 +50,27 @@ class SyncMergerTest {
         val reopened = SyncMerger.merge(done, SyncSnapshot(subtodos = listOf(child.copy(updatedAt = 25))))
         assertEquals(parent, reopened.todos.single())
         assertEquals(reopened.todos, SyncMerger.merge(reopened, remote).todos)
+    }
+
+    @Test fun independentlyMergedGoalsPreserveManualInputAndUseActiveChildTotal() {
+        val parent = TodoItemEntity(id = "p", title = "复习", type = "GOAL", updatedAt = 10,
+            manualGoalEnabled = true, goalTargetMinutes = 120, goalInputUnit = "HOUR")
+        val child = SubTodoItemEntity(id = "a", todoId = parent.id, title = "听力", updatedAt = 20,
+            goalTargetMinutes = 150, goalInputUnit = "MINUTE")
+        val local = SyncSnapshot(todos = listOf(parent), subtodos = listOf(
+            child.copy(updatedAt = 5, goalTargetMinutes = 60, goalInputUnit = "HOUR"),
+            child.copy(id = "b", isDeleted = true),
+        ))
+        val remote = SyncSnapshot(todos = listOf(parent.copy(updatedAt = 5, manualGoalEnabled = false)),
+            subtodos = listOf(child))
+        for (merged in listOf(SyncMerger.merge(local, remote), SyncMerger.merge(remote, local))) {
+            assertEquals(parent, merged.todos.single())
+            assertEquals(child, merged.subtodos.single { !it.isDeleted })
+            val goal = merged.todos.single().resolveGoal(merged.subtodos)
+            assertEquals(120, goal.manualMinutes)
+            assertEquals(30L, goal.shortfall)
+            assertEquals(150L, goal.effectiveMinutes)
+        }
     }
 
     @Test fun latestLetterAndPomodoroCountersSurviveMerge() {

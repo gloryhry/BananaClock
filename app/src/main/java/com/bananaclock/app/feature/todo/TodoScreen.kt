@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -58,9 +57,10 @@ import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.core.util.TaskProgress
 import com.bananaclock.app.core.util.TaskDurations
 import com.bananaclock.app.core.util.progress
-import com.bananaclock.app.core.util.SubTodoGoalInput
-import com.bananaclock.app.core.util.parseSubTodoGoalInput
-import com.bananaclock.app.core.util.MAX_SUB_TODO_GOAL_MINUTES
+import com.bananaclock.app.core.util.GoalDraft
+import com.bananaclock.app.core.util.goalDraft
+import com.bananaclock.app.core.util.resolveGoal
+import com.bananaclock.app.data.repository.GoalSaveResult
 import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
@@ -209,6 +209,7 @@ internal fun ColumnScope.TodoList(
     header {
         creating = true
         editing = TodoItemEntity(title = "", collectionId = collectionId, defaultDurationMinutes = settings.defaultFocusMinutes,
+            manualGoalEnabled = false, goalTargetMinutes = 0,
             customBreakMinutes = settings.defaultBreakMinutes)
     }
     fun LazyListScope.taskRows(rows: List<TodoItemEntity>) {
@@ -288,36 +289,40 @@ internal fun ColumnScope.TodoList(
     }
     editingChild?.let { draft ->
         key(draft.id) {
-            val originalGoal: Int? = draft.goalTargetMinutes
-            var goalText by rememberSaveable(draft.id) { mutableStateOf(originalGoal?.toString().orEmpty()) }
-            val goalInput = parseSubTodoGoalInput(goalText)
-            val goalValue = when (goalInput) {
-                SubTodoGoalInput.Clear -> null
-                is SubTodoGoalInput.Value -> goalInput.minutes
-                SubTodoGoalInput.Invalid -> originalGoal
-            }
-            val goalEdited = goalValue != originalGoal
-            val updated = editedSubTodo(draft, children)?.copy(goalTargetMinutes = goalValue)
-            TomatoBottomSheet("编辑子任务", { editingChild = null }) {
+            val allTasks by viewModel.items.collectAsStateWithLifecycle()
+            val parent = allTasks.firstOrNull { it.id == draft.todoId }
+            var changedGoal by rememberTodoDraft<GoalDraft?>(null)
+            val current = children[draft.todoId].orEmpty().firstOrNull { it.id == draft.id }
+            val input = changedGoal ?: (current ?: draft).goalDraft()
+            val updated = editedSubTodo(draft, children)?.copy(goalTargetMinutes = input.minutes, goalInputUnit = input.unit.name)
+            val goal = parent?.resolveGoal(children[draft.todoId].orEmpty().map {
+                if (it.id == draft.id) it.copy(goalTargetMinutes = input.minutes) else it
+            })
+            var saving by remember { mutableStateOf(false) }
+            var error by remember(input, draft.title) { mutableStateOf<String?>(null) }
+            val scope = rememberCoroutineScope()
+            TomatoBottomSheet("编辑子任务", { if (!saving) editingChild = null }) {
                 TomatoInputField(draft.title, { editingChild = draft.copy(title = it) }, "请输入子任务名称", label = "子任务名称")
-                TomatoInputField(goalText, { goalText = it }, "例如 90", "目标时长（分钟，选填）", keyboardType = KeyboardType.Number)
-                if (goalInput is SubTodoGoalInput.Invalid) {
-                    Text("请输入 1-$MAX_SUB_TODO_GOAL_MINUTES 之间的整数分钟。", color = BananaTheme.colors.danger, fontSize = 12.sp)
-                }
-                TomatoPrimaryButton("保存", enabled = updated != null && goalInput !is SubTodoGoalInput.Invalid) {
-                    viewModel.saveSubTodo(updated ?: return@TomatoPrimaryButton, updateGoal = goalEdited)
-                    editingChild = null
+                GoalDurationField(input) { changedGoal = it }
+                if (!input.invalid && goal != null) GoalSummary(goal, editingChild = true)
+                error?.let { Text(it, color = BananaTheme.colors.danger, fontSize = 13.sp) }
+                TomatoPrimaryButton("保存", enabled = !saving && updated != null && !input.invalid && goal?.shortfall == 0L) {
+                    if (saving || updated == null) return@TomatoPrimaryButton
+                    saving = true
+                    viewModel.saveSubTodo(updated, updateGoal = changedGoal != null) { result ->
+                        scope.launch {
+                            saving = false
+                            if (result == GoalSaveResult.Saved) editingChild = null else error = result.errorText()
+                        }
+                    }
                 }
             }
         }
     }
     editing?.let { item ->
         key(item.id) {
-            TodoEditorBottomSheet(item, creating, collections, children[item.id].orEmpty(), images,
-                update = { editing = it }, dismiss = { editing = null }) { updated, editedChildren, goalEditedIds ->
-                viewModel.saveTodo(updated, editedChildren, goalEditedIds)
-                editing = null
-            }
+            TodoEditorBottomSheet(item, creating, collections, children[item.id].orEmpty(), images, viewModel,
+                update = { editing = it }, dismiss = { editing = null })
         }
     }
 }
@@ -472,7 +477,7 @@ private fun TodoGradientCard(
                             fontWeight = FontWeight.SemiBold, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                             textDecoration = if (item.isCompleted) TextDecoration.LineThrough else null)
                     }
-                    TodoMetadata(item, collection, compact, secondary, accent, durations.progress(item))
+                    TodoMetadata(item, collection, compact, secondary, accent, durations.progress(item, children))
                 }
                 if (item.isCompleted) {
                     Text("已完成", Modifier.padding(end = 6.dp), color = secondary, fontSize = 12.sp)
@@ -559,55 +564,66 @@ private fun clockLabel(minutes: Int) = String.format(Locale.ROOT, "%02d:%02d", m
 private fun TodoEditorBottomSheet(
     item: TodoItemEntity, creating: Boolean, collections: List<TodoCollectionEntity>,
     storedChildren: List<SubTodoItemEntity>, images: List<CustomMediaAssetEntity>,
-    update: (TodoItemEntity) -> Unit, dismiss: () -> Unit,
-    save: (TodoItemEntity, List<SubTodoItemEntity>?, Set<String>) -> Unit,
+    viewModel: TodoViewModel, update: (TodoItemEntity) -> Unit, dismiss: () -> Unit,
 ) {
-    val initialHours = (item.goalTargetMinutes / 60.0).toString().removeSuffix(".0")
-    var goalHours by rememberSaveable { mutableStateOf(initialHours) }
-    var habitHours by rememberSaveable { mutableStateOf(if (item.habitGoalEnabled) initialHours else "") }
-    val habit = item.type == "HABIT"
-    val hours = if (habit) habitHours else goalHours
-    val goal = hours.trim().toDoubleOrNull()?.takeIf { it in (1.0 / 60)..100000.0 }?.let { (it * 60).roundToInt() }
+    // Resolve legacy goal flags before changing the task type, not after.
+    var input by rememberTodoDraft(item.goalDraft())
+    var goalEdited by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val close = { if (!saving) dismiss() }
     // Layer only edited rows over Room. A late first emission must not erase new input, and
     // adding a child before that emission must not turn existing siblings into deletions.
     var changes by rememberTodoDraft<Map<String, SubTodoItemEntity>>(emptyMap())
-    var goalEditedIds by rememberTodoDraft<Set<String>>(emptySet())
-    var invalidGoalIds by rememberTodoDraft<Set<String>>(emptySet())
-    val children = remember(storedChildren, changes) {
-        if (changes.isEmpty()) storedChildren else {
-            val rows = storedChildren.associateByTo(linkedMapOf<String, SubTodoItemEntity>()) { it.id }
-            rows.putAll(changes)
-            rows.values.filterNot { it.isDeleted }
+    var childInputs by rememberTodoDraft<Map<String, GoalDraft>>(emptyMap())
+    val children = remember(storedChildren, changes, childInputs) {
+        val rows = storedChildren.associateByTo(linkedMapOf()) { it.id }
+        changes.forEach { (id, change) ->
+            val latest = rows[id]
+            rows[id] = if (latest == null) change else change.copy(
+                goalTargetMinutes = latest.goalTargetMinutes, goalInputUnit = latest.goalInputUnit)
+        }
+        rows.values.filterNot { it.isDeleted }.map { row ->
+            val draft = childInputs[row.id] ?: return@map row
+            row.copy(goalTargetMinutes = draft.minutes, goalInputUnit = draft.unit.name)
         }
     }
-    val needsGoal = item.type == "GOAL" || (habit && hours.isNotBlank())
-    val canSave = item.title.isNotBlank() && (!needsGoal || goal != null) &&
-        children.none { it.title.isBlank() } && invalidGoalIds.isEmpty()
+    val updated = item.copy(title = item.title.trim(), note = item.note.trim(),
+        goalTargetMinutes = input.minutes ?: 0, manualGoalEnabled = input.minutes != null,
+        goalInputUnit = input.unit.name, habitGoalEnabled = item.type == "HABIT" && input.minutes != null)
+    val goal = updated.resolveGoal(children)
+    val validGoals = !input.invalid && childInputs.values.none { it.invalid }
+    val canSave = !saving && updated.title.isNotEmpty() && validGoals && goal.shortfall == 0L &&
+        children.none { it.title.isBlank() }
+    var error by remember(input, item, changes, childInputs) { mutableStateOf<String?>(null) }
     val preset = resolveTodoCardPreset(item.customBackgroundUri, item.id)
     val submit = {
-        val updated = item.copy(title = item.title.trim(), note = item.note.trim(),
-            goalTargetMinutes = if (needsGoal && goal != null) goal else item.goalTargetMinutes,
-            habitGoalEnabled = habit && goal != null,
-            targetPomodoros = item.targetPomodoros.coerceIn(1, 20),
-            customBackgroundUri = item.customBackgroundUri ?: "card:${preset.key}")
-        save(updated, if (changes.isEmpty()) null else children.mapIndexed { index, child ->
-            child.copy(todoId = item.id, title = child.title.trim(), sortOrder = index)
-        }, goalEditedIds)
+        if (canSave && !saving) {
+            saving = true
+            val editedChildren = if (changes.isEmpty() && childInputs.isEmpty()) null else children
+            viewModel.saveTodo(updated.copy(targetPomodoros = item.targetPomodoros.coerceIn(1, 20),
+                customBackgroundUri = item.customBackgroundUri ?: "card:${preset.key}"),
+                editedChildren, childInputs.keys, updateGoal = creating || goalEdited,
+                deletedChildIds = changes.filterValues { it.isDeleted }.keys) { result ->
+                scope.launch {
+                    saving = false
+                    if (result == GoalSaveResult.Saved) dismiss() else error = result.errorText()
+                }
+            }
+        }
     }
-    TomatoBottomSheet(if (creating) "新增待办" else "编辑待办", dismiss, trailingAction = {
+    TomatoBottomSheet(if (creating) "新增待办" else "编辑待办", close, trailingAction = {
         Row {
             TextButton(onClick = submit, enabled = canSave) { Text("保存") }
-            TomatoIcon(Icons.Rounded.Close, "关闭", dismiss)
+            TomatoIcon(Icons.Rounded.Close, "关闭", close)
         }
     }) {
         TomatoInputField(item.title, { update(item.copy(title = it)) }, "待办名称")
         TomatoInputField(item.note, { update(item.copy(note = it)) }, "备注（选填）")
         TomatoSegmentBar(listOf("普通待办", "养成习惯", "定目标"), types.indexOf(item.type), { update(item.copy(type = types[it])) })
-        if (item.type == "GOAL" || habit) {
-            TomatoInputField(hours, { if (habit) habitHours = it else goalHours = it }, "例如 10",
-                if (habit) "目标总时长（小时，选填）" else "目标总时长（小时）", keyboardType = KeyboardType.Decimal)
-            if (needsGoal && goal == null) Text("请输入有效时长，至少 1 分钟，最多 100000 小时。", color = BananaTheme.colors.danger, fontSize = 12.sp)
-        }
+        GoalDurationField(input, parent = true) { input = it; goalEdited = true }
+        if (validGoals) GoalSummary(goal)
+        error?.let { Text(it, color = BananaTheme.colors.danger, fontSize = 13.sp) }
         TomatoSegmentBar(listOf("倒计时", "正计时", "不计时"), modes.indexOf(item.timingMode), {
             update(item.copy(timingMode = modes[it]))
         })
@@ -625,10 +641,10 @@ private fun TodoEditorBottomSheet(
         }
         NumberSetting("目标番茄数", item.targetPomodoros.coerceIn(1, 20), 20) { update(item.copy(targetPomodoros = it)) }
         HorizontalDivider()
-        ChildEditor(item.id, children, update = { child -> changes = changes + (child.id to child) },
-            goalEdited = { goalEditedIds = goalEditedIds + it }, invalidGoal = { id, invalid ->
-                invalidGoalIds = if (invalid) invalidGoalIds + id else invalidGoalIds - id
-            })
+        ChildEditor(item.id, children, childInputs, update = { child ->
+            changes = changes + (child.id to child)
+            if (child.isDeleted) childInputs = childInputs - child.id
+        }, editGoal = { id, draft -> childInputs = childInputs + (id to draft) })
         HorizontalDivider()
         RepeatEditor(item.repeatRuleJson) { update(item.copy(repeatRuleJson = it)) }
         ReminderEditor(item.reminderTimeMinutes) { update(item.copy(reminderTimeMinutes = it)) }
@@ -661,8 +677,8 @@ private fun NumberSetting(label: String, value: Int, max: Int, onChange: (Int) -
 
 @Composable
 private fun ChildEditor(
-    parentId: String, children: List<SubTodoItemEntity>, update: (SubTodoItemEntity) -> Unit,
-    goalEdited: (String) -> Unit, invalidGoal: (String, Boolean) -> Unit,
+    parentId: String, children: List<SubTodoItemEntity>, inputs: Map<String, GoalDraft>,
+    update: (SubTodoItemEntity) -> Unit, editGoal: (String, GoalDraft) -> Unit,
 ) {
     var focusId by remember { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -679,8 +695,6 @@ private fun ChildEditor(
     children.forEachIndexed { index, child ->
         key(child.id) {
             val requester = remember { FocusRequester() }
-            var goalText by rememberSaveable(child.id) { mutableStateOf(child.goalTargetMinutes?.toString().orEmpty()) }
-            val goalInput = parseSubTodoGoalInput(goalText)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TodoCheck(child.isCompleted, child.title.ifBlank { "子任务 ${index + 1}" }) {
                     update(child.copy(isCompleted = !child.isCompleted))
@@ -688,20 +702,9 @@ private fun ChildEditor(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TomatoInputField(child.title, { update(child.copy(title = it)) }, "子任务 ${index + 1}",
                         modifier = Modifier.focusRequester(requester))
-                    TomatoInputField(goalText, {
-                        goalText = it
-                        when (val parsed = parseSubTodoGoalInput(it)) {
-                            SubTodoGoalInput.Clear -> { goalEdited(child.id); invalidGoal(child.id, false); update(child.copy(goalTargetMinutes = null)) }
-                            is SubTodoGoalInput.Value -> { goalEdited(child.id); invalidGoal(child.id, false); update(child.copy(goalTargetMinutes = parsed.minutes)) }
-                            SubTodoGoalInput.Invalid -> invalidGoal(child.id, true)
-                        }
-                    }, "目标分钟（选填）", keyboardType = KeyboardType.Number)
-                    if (goalInput is SubTodoGoalInput.Invalid) {
-                        Text("目标时长必须是 1-$MAX_SUB_TODO_GOAL_MINUTES 分钟。", fontSize = 12.sp, color = BananaTheme.colors.danger)
-                    }
+                    GoalDurationField(inputs[child.id] ?: child.goalDraft()) { editGoal(child.id, it) }
                 }
                 TomatoIcon(Icons.Rounded.Close, "删除子任务 ${index + 1}") {
-                    invalidGoal(child.id, false)
                     update(child.copy(isDeleted = true))
                 }
             }

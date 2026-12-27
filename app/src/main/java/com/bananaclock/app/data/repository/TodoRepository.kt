@@ -1,9 +1,13 @@
 package com.bananaclock.app.data.repository
 
 import android.content.Context
+import android.util.Log
 import androidx.room.withTransaction
+import com.bananaclock.app.core.util.MAX_GOAL_MINUTES
 import com.bananaclock.app.core.util.RepeatRuleCalculator
 import com.bananaclock.app.core.util.TaskDurations
+import com.bananaclock.app.core.util.manualGoalMinutes
+import com.bananaclock.app.core.util.resolveGoal
 import com.bananaclock.app.data.local.BananaClockDatabase
 import com.bananaclock.app.data.local.dao.TodoCollectionDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
@@ -19,6 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +34,32 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+sealed interface GoalSaveResult {
+    data object Saved : GoalSaveResult
+    data class Exceeded(val totalMinutes: Long, val shortfall: Long) : GoalSaveResult
+    data object Stale : GoalSaveResult
+    data object Failed : GoalSaveResult
+}
+
+private class SaveRejected(val result: GoalSaveResult) : RuntimeException()
+
+private fun TodoItemEntity.checkGoal(children: List<SubTodoItemEntity>) {
+    val goal = resolveGoal(children)
+    if (goal.shortfall > 0) throw SaveRejected(GoalSaveResult.Exceeded(goal.childMinutes, goal.shortfall))
+}
+
+// Resolve legacy flags on the source row, before an editor's type change can reinterpret them.
+internal fun TodoItemEntity.withGoalFrom(source: TodoItemEntity): TodoItemEntity {
+    val enabled = source.manualGoalMinutes() != null
+    return copy(
+        goalTargetMinutes = source.goalTargetMinutes, goalInputUnit = source.goalInputUnit,
+        manualGoalEnabled = enabled, habitGoalEnabled = type == "HABIT" && enabled,
+    )
+}
+
+private fun SubTodoItemEntity.withGoalFrom(source: SubTodoItemEntity): SubTodoItemEntity =
+    copy(goalTargetMinutes = source.goalTargetMinutes, goalInputUnit = source.goalInputUnit)
 
 @Singleton
 class TodoRepository @Inject constructor(
@@ -88,17 +119,26 @@ class TodoRepository @Inject constructor(
     fun observeByCollection(collectionId: String) = todoFlow.map { rows -> rows.filter { it.collectionId == collectionId } }
 
     suspend fun add(title: String, type: String, timingMode: String, durationMinutes: Int) {
-        saveTodo(TodoItemEntity(title = title, type = type, timingMode = timingMode, defaultDurationMinutes = durationMinutes))
+        saveTodo(TodoItemEntity(
+            title = title, type = type, timingMode = timingMode, defaultDurationMinutes = durationMinutes,
+            manualGoalEnabled = false, goalTargetMinutes = 0,
+        ))
     }
 
     suspend fun saveTodo(
         item: TodoItemEntity, children: List<SubTodoItemEntity>? = null, goalEditedChildIds: Set<String> = emptySet(),
-    ) {
-        if (item.title.isBlank() || item.isDeleted) return
-        changeTask(item.id) { current, now ->
+        updateGoal: Boolean = true, deletedChildIds: Set<String> = emptySet(),
+    ): GoalSaveResult {
+        if (item.isDeleted) return GoalSaveResult.Stale
+        if (item.title.isBlank()) return GoalSaveResult.Failed
+        return saveTask(item.id) { current, now ->
             // getById excludes tombstones. An editor left open during a deletion must not revive one.
             val existing = if (current == null) todos.getAllRaw() else emptyList()
-            if (existing.any { it.id == item.id }) return@changeTask
+            if (existing.any { it.id == item.id }) throw SaveRejected(GoalSaveResult.Stale)
+            val goalSource = if (updateGoal || current == null) item else current
+            if (goalSource.manualGoalEnabled == true && goalSource.manualGoalMinutes() == null) {
+                throw SaveRejected(GoalSaveResult.Failed)
+            }
             val firstRank = existing.asSequence().filterNot { it.isDeleted }.minOfOrNull { it.sortOrder }
             val today = now.localDate()
             val anchor = when {
@@ -108,7 +148,7 @@ class TodoRepository @Inject constructor(
                 else -> today.toEpochDay()
             }
             // The timer, widget and editor can all modify a row while the sheet is open.
-            val saved = item.copy(
+            val saved = item.withGoalFrom(goalSource).copy(
                 title = item.title.trim(),
                 deadlineEpochDay = anchor,
                 accumulatedMinutes = current?.accumulatedMinutes ?: item.accumulatedMinutes,
@@ -125,9 +165,20 @@ class TodoRepository @Inject constructor(
                 },
                 updatedAt = now,
             )
-            todos.upsert(saved)
-            if (children != null) {
-                syncChildren(item.id, children, now, goalEditedChildIds)
+            if (children == null && deletedChildIds.isEmpty()) {
+                saved.checkGoal(this.children.getActiveForTodo(item.id))
+                todos.upsert(saved)
+            } else {
+                val existingChildren = this.children.getAllRaw().associateBy { it.id }
+                val merged = mergeChildren(item.id, existingChildren, children.orEmpty(), goalEditedChildIds, deletedChildIds, now)
+                saved.checkGoal(merged)
+                todos.upsert(saved)
+                deletedChildIds.forEach { id ->
+                    val old = existingChildren[id]
+                    if (old != null && old.todoId == item.id && !old.isDeleted) this.children.softDelete(id, now)
+                }
+                val changed = merged.filter { it != existingChildren[it.id] }
+                if (changed.isNotEmpty()) this.children.upsertAll(changed)
                 reconcileParentCompletion(saved, now)
             }
         }
@@ -179,7 +230,7 @@ class TodoRepository @Inject constructor(
     suspend fun remove(item: TodoItemEntity) = changeTask(item.id) { current, now ->
         if (current != null) {
             todos.softDelete(item.id, now)
-            syncChildren(item.id, emptyList(), now)
+            children.getActiveForTodo(item.id).forEach { children.softDelete(it.id, now) }
         }
     }
 
@@ -207,39 +258,19 @@ class TodoRepository @Inject constructor(
         if (moved) refreshWidgets()
     }
 
-    /** null children means untouched; an explicit list is the complete ordered editor snapshot. */
-    private suspend fun syncChildren(
-        parentId: String, incoming: List<SubTodoItemEntity>, now: Long, goalEditedChildIds: Set<String> = emptySet(),
-    ) {
-        val existing = children.getAllRaw().associateBy { it.id }
-        val desired = incoming.asSequence()
-            .filter { !it.isDeleted && it.title.isNotBlank() }
-            .filter { row -> existing[row.id]?.let { it.todoId == parentId && !it.isDeleted } ?: true }
-            .distinctBy { it.id }
-            .mapIndexed { index, row ->
-                val old = existing[row.id]
-                row.copy(
-                    todoId = parentId, title = row.title.trim(), sortOrder = index,
-                    isCompleted = if (old != null && old.updatedAt > row.updatedAt) old.isCompleted else row.isCompleted,
-                    goalTargetMinutes = if (old != null && row.id !in goalEditedChildIds) old.goalTargetMinutes else row.goalTargetMinutes,
-                    updatedAt = old?.updatedAt ?: now,
-                )
-            }.associateBy { it.id }
-        existing.values.filter { it.todoId == parentId && !it.isDeleted && it.id !in desired }
-            .forEach { children.softDelete(it.id, now) }
-        val changed = desired.values.filter { it != existing[it.id] }.map { it.copy(updatedAt = now) }
-        if (changed.isNotEmpty()) children.upsertAll(changed)
-    }
-
-    suspend fun saveSubTodo(item: SubTodoItemEntity, updateGoal: Boolean = false) {
-        if (item.title.isBlank() || item.isDeleted) return
-        changeChild(item) { old, now ->
-            val current = old ?: return@changeChild
-            children.upsert(current.copy(
-                title = item.title.trim(), updatedAt = now,
-                isCompleted = current.isCompleted,
-                goalTargetMinutes = if (updateGoal) item.goalTargetMinutes else current.goalTargetMinutes,
-            ))
+    suspend fun saveSubTodo(item: SubTodoItemEntity, updateGoal: Boolean = false): GoalSaveResult {
+        if (item.isDeleted) return GoalSaveResult.Stale
+        if (item.title.isBlank()) return GoalSaveResult.Failed
+        return saveTask(item.todoId) { parent, now ->
+            parent ?: throw SaveRejected(GoalSaveResult.Stale)
+            val active = children.getActiveForTodo(parent.id)
+            val current = active.find { it.id == item.id } ?: throw SaveRejected(GoalSaveResult.Stale)
+            if (updateGoal) item.checkGoalInput()
+            val saved = current.copy(title = item.title.trim(), updatedAt = now)
+                .withGoalFrom(if (updateGoal) item else current)
+            parent.checkGoal(active.map { if (it.id == saved.id) saved else it })
+            children.upsert(saved)
+            reconcileParentCompletion(parent, now)
         }
     }
 
@@ -282,6 +313,20 @@ class TodoRepository @Inject constructor(
             collections.softDelete(collection.id, now)
         }
         refreshWidgets()
+    }
+
+    // Reject inside Room so even a pending midnight rollover is rolled back. No alarms or
+    // widgets are touched until the entire task and checklist have committed successfully.
+    private suspend fun saveTask(id: String, action: suspend (TodoItemEntity?, Long) -> Unit): GoalSaveResult = try {
+        changeTask(id, action)
+        GoalSaveResult.Saved
+    } catch (rejected: SaveRejected) {
+        rejected.result
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.e("TodoRepository", "无法保存待办", error)
+        GoalSaveResult.Failed
     }
 
     private suspend fun changeTask(id: String, action: suspend (TodoItemEntity?, Long) -> Unit) = withContext(Dispatchers.IO) {
@@ -382,6 +427,33 @@ class TodoRepository @Inject constructor(
         internal val manualOrder = compareByDescending<TodoItemEntity> { it.isPinned }
             .thenBy { it.sortOrder }.thenByDescending { it.updatedAt }.thenBy { it.id }
     }
+}
+
+private fun SubTodoItemEntity.checkGoalInput() {
+    if (goalTargetMinutes != null && goalTargetMinutes !in 1..MAX_GOAL_MINUTES) throw SaveRejected(GoalSaveResult.Failed)
+}
+
+/** An omitted sibling may have arrived after the editor snapshot. Only explicit deletions remove it. */
+internal fun mergeChildren(
+    parentId: String, existing: Map<String, SubTodoItemEntity>, incoming: List<SubTodoItemEntity>,
+    goalEditedChildIds: Set<String>, deletedChildIds: Set<String>, now: Long,
+): List<SubTodoItemEntity> {
+    val merged = existing.filterValues { it.todoId == parentId && !it.isDeleted && it.id !in deletedChildIds }.toMutableMap()
+    incoming.forEachIndexed { index, row ->
+        val old = existing[row.id]
+        if (row.todoId != parentId || row.isDeleted || row.id in deletedChildIds ||
+            (old != null && (old.todoId != parentId || old.isDeleted))) throw SaveRejected(GoalSaveResult.Stale)
+        if (row.title.isBlank()) throw SaveRejected(GoalSaveResult.Failed)
+        val updateGoal = old == null || row.id in goalEditedChildIds
+        if (updateGoal) row.checkGoalInput()
+        val next = row.copy(
+            title = row.title.trim(), sortOrder = index,
+            isCompleted = if (old != null && old.updatedAt > row.updatedAt) old.isCompleted else row.isCompleted,
+            updatedAt = old?.updatedAt ?: now,
+        ).withGoalFrom(if (old != null && !updateGoal) old else row)
+        merged[row.id] = if (next == old) next else next.copy(updatedAt = now)
+    }
+    return merged.values.toList()
 }
 
 private fun Long.localDate(zone: ZoneId = ZoneId.systemDefault()): LocalDate =

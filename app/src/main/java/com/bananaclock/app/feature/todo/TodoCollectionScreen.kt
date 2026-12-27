@@ -31,10 +31,10 @@ import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.core.util.TaskDurations
 import com.bananaclock.app.core.util.progress
-import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
+import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoCollectionEntity
 import java.util.Locale
 
@@ -122,7 +122,7 @@ fun TodoCollectionScreen(
                     val counts = remember(list, children) { countTaskUnits(list, children) }
                     val pending = remember(list, children) { expandPendingFocusTargets(list, children) }
                     val expanded = group.id !in collapsed
-                    CollectionBoardCard(group, photos[group.backgroundPosterKey], counts.total, pending, durations, expanded,
+                    CollectionBoardCard(group, photos[group.backgroundPosterKey], counts.total, pending, children, durations, expanded,
                         open = { selectedId = group.id }, manage = { manage(group) },
                         togglePreview = { collapsed = if (expanded) collapsed + group.id else collapsed - group.id },
                         toggleTask = { target ->
@@ -151,7 +151,8 @@ fun TodoCollectionScreen(
 @Composable
 private fun CollectionBoardCard(
     group: TodoCollectionEntity, photo: CustomMediaAssetEntity?, total: Int, pending: List<FocusTarget>,
-    durations: TaskDurations, expanded: Boolean, open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
+    children: Map<String, List<SubTodoItemEntity>>, durations: TaskDurations, expanded: Boolean,
+    open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
     toggleTask: (FocusTarget) -> Unit, start: (FocusTarget) -> Unit, startChain: () -> Unit,
 ) {
     val c = BananaTheme.colors
@@ -194,7 +195,7 @@ private fun CollectionBoardCard(
                                     else -> "${task.defaultDurationMinutes} 分钟"
                                 }
                                 val elapsed = target.subTodo?.let { durations.progress(task.id, it).label() }
-                                    ?: durations.progress(task).label()
+                                    ?: durations.progress(task, children[task.id].orEmpty()).label()
                                 Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                                     Text(target.displayTitle, color = c.textPrimary, fontSize = 15.sp,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)

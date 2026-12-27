@@ -1,5 +1,6 @@
 package com.bananaclock.app.data.sync
 
+import com.bananaclock.app.core.util.resolveGoal
 import com.bananaclock.app.data.local.entity.FuturePlanEntity
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -14,6 +15,27 @@ class LocalBackupSerializationTest {
         assertEquals(false, old.todos.single().habitGoalEnabled)
         val current = old.copy(todos = listOf(old.todos.single().copy(habitGoalEnabled = true)))
         assertEquals(current, json.decodeFromString<SyncSnapshot>(json.encodeToString(current)))
+    }
+
+    @Test fun legacyGoalsKeepUnsetFieldsAndExplicitSettingsRoundTrip() {
+        val legacy = """{"schemaVersion":1,"todos":[{"id":"p","title":"复习","type":"GOAL","goalTargetMinutes":120}],
+            "subtodos":[{"id":"s","todoId":"p","title":"听力","goalTargetMinutes":45}]}"""
+        val old = json.decodeFromString<SyncSnapshot>(legacy)
+        val parent = old.todos.single()
+        val child = old.subtodos.single()
+        assertEquals(null, parent.manualGoalEnabled)
+        assertEquals(null, parent.goalInputUnit)
+        assertEquals(null, child.goalInputUnit)
+        assertEquals(120L, parent.resolveGoal(old.subtodos).effectiveMinutes)
+        for (enabled in listOf(false, true)) {
+            val current = old.copy(
+                todos = listOf(parent.copy(manualGoalEnabled = enabled, goalInputUnit = "HOUR")),
+                subtodos = listOf(child.copy(goalInputUnit = "MINUTE")),
+            )
+            val restored = json.decodeFromString<SyncSnapshot>(json.encodeToString(current))
+            assertEquals(current, restored)
+            assertEquals(if (enabled) 120L else 45L, restored.todos.single().resolveGoal(restored.subtodos).effectiveMinutes)
+        }
     }
 
     @Test fun snapshotRoundTripsWithDefaults() {

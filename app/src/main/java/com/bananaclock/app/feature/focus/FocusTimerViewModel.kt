@@ -11,6 +11,7 @@ import com.bananaclock.app.core.media.ProceduralNoiseEngine
 import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimingMode
+import com.bananaclock.app.core.util.progress
 import com.bananaclock.app.data.local.dao.CustomMediaDao
 import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
@@ -42,10 +43,15 @@ class FocusTimerViewModel @Inject constructor(
     val lockActive = FocusLockService.active
     private val sharing = SharingStarted.WhileSubscribed(5000)
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
-    // The UI keys this flow by the unique session, not by ticks or a mutable title.
-    fun focusHistory(parentId: String, recordId: String) = todoRepository.focusHistory(parentId, recordId)
-    fun observeSubTodo(parentId: String, childId: String) = subTodos.observeAllActive()
-        .map { rows -> rows.firstOrNull { it.id == childId && it.todoId == parentId } }
+    // Resolve goals only when stored history or active children change, not on timer ticks.
+    fun focusProgress(parentId: String, recordId: String, childId: String?) = combine(
+        todoRepository.focusHistory(parentId, recordId), subTodos.observeForTodo(parentId).distinctUntilChanged(),
+    ) { history, children ->
+        history?.let { (task, durations) ->
+            val child = childId?.let { id -> children.firstOrNull { it.id == id } }
+            durations.progress(task, children) to child?.let { durations.progress(parentId, it) }
+        }
+    }
 
     val summarySubTodo: StateFlow<SubTodoItemEntity?> = combine(
         state.map { it.completedSummary }.distinctUntilChanged(), subTodos.observeAllActive(),

@@ -11,6 +11,7 @@ import com.bananaclock.app.data.local.entity.TodoCollectionEntity
 import com.bananaclock.app.data.local.entity.TodoItemEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
+import com.bananaclock.app.data.repository.GoalSaveResult
 import com.bananaclock.app.data.repository.TodoRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -67,9 +68,12 @@ class TodoViewModel @Inject constructor(
 
     fun saveTodo(
         item: TodoItemEntity, children: List<SubTodoItemEntity>? = null, goalEditedChildIds: Set<String> = emptySet(),
+        updateGoal: Boolean = true, deletedChildIds: Set<String> = emptySet(),
+        onResult: (GoalSaveResult) -> Unit = {},
     ) {
-        if (item.title.isBlank()) return
-        viewModelScope.launch { repository.saveTodo(item, children, goalEditedChildIds) }
+        viewModelScope.launch {
+            onResult(repository.saveTodo(item, children, goalEditedChildIds, updateGoal, deletedChildIds))
+        }
     }
 
     fun toggle(item: TodoItemEntity) { viewModelScope.launch { repository.toggle(item) } }
@@ -81,8 +85,10 @@ class TodoViewModel @Inject constructor(
     fun moveTodo(task: TodoItemEntity, up: Boolean) { viewModelScope.launch { repository.moveTodo(task, up) } }
 
     fun toggleSubTodo(item: SubTodoItemEntity) { viewModelScope.launch { repository.toggleSubTodo(item) } }
-    fun saveSubTodo(item: SubTodoItemEntity, updateGoal: Boolean = false) {
-        if (item.title.isNotBlank()) viewModelScope.launch { repository.saveSubTodo(item, updateGoal) }
+    fun saveSubTodo(
+        item: SubTodoItemEntity, updateGoal: Boolean = false, onResult: (GoalSaveResult) -> Unit = {},
+    ) {
+        viewModelScope.launch { onResult(repository.saveSubTodo(item, updateGoal)) }
     }
     fun deleteSubTodo(item: SubTodoItemEntity) { viewModelScope.launch { repository.deleteSubTodo(item) } }
 

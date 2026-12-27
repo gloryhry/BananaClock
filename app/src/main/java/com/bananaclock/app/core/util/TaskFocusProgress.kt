@@ -1,6 +1,7 @@
 package com.bananaclock.app.core.util
 
 import com.bananaclock.app.data.local.dao.TaskDurationRow
+import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoItemEntity
 
 /** Each record contributes once to its parent, and optionally once to a child lookup. */
@@ -23,10 +24,6 @@ class TaskDurations private constructor(
             return TaskDurations(parents, children)
         }
     }
-}
-
-fun TodoItemEntity.focusGoalMinutes(): Int? = goalTargetMinutes.takeIf {
-    it > 0 && (type == "GOAL" || (type == "HABIT" && habitGoalEnabled))
 }
 
 /** Round once, after summing seconds. One tenth of a minute is 6s; of an hour, 360s. */
@@ -56,5 +53,5 @@ data class TaskProgress(val seconds: Long, val goalSeconds: Long?) {
     }
 }
 
-fun TaskDurations.progress(task: TodoItemEntity, liveSeconds: Long = 0L) =
-    TaskProgress(seconds(task.id) + liveSeconds, task.focusGoalMinutes()?.times(60L))
+fun TaskDurations.progress(task: TodoItemEntity, children: List<SubTodoItemEntity>, liveSeconds: Long = 0L) =
+    TaskProgress(seconds(task.id) + liveSeconds, task.resolveGoal(children).effectiveMinutes?.times(60L))

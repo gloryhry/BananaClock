@@ -6,6 +6,7 @@ import com.bananaclock.app.data.local.MIGRATION_1_2
 import com.bananaclock.app.data.local.MIGRATION_2_3
 import com.bananaclock.app.data.local.MIGRATION_3_4
 import com.bananaclock.app.data.local.MIGRATION_4_5
+import com.bananaclock.app.data.local.MIGRATION_5_6
 import com.bananaclock.app.data.local.BananaClockDatabase
 import com.bananaclock.app.data.local.dao.*
 import dagger.Module
@@ -18,7 +19,7 @@ import javax.inject.Singleton
 @Module @InstallIn(SingletonComponent::class) object DatabaseModule {
     @Provides @Singleton fun database(@ApplicationContext context: Context): BananaClockDatabase =
         Room.databaseBuilder(context, BananaClockDatabase::class.java, "bananaclock.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
     @Provides fun collections(db: BananaClockDatabase): TodoCollectionDao = db.todoCollectionDao()
     @Provides fun todos(db: BananaClockDatabase): TodoItemDao = db.todoItemDao()
     @Provides fun subtodos(db: BananaClockDatabase): SubTodoDao = db.subTodoDao()

@@ -47,8 +47,7 @@ import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimerState
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.core.theme.BananaTheme
-import com.bananaclock.app.core.util.progress
-import com.bananaclock.app.core.util.taskDurationText
+import com.bananaclock.app.core.util.TaskProgress
 import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.feature.lock.LockPermissionHelper
 import java.io.File
@@ -260,20 +259,16 @@ private fun RunningFocus(
 
 @Composable
 private fun LiveTaskProgress(parentId: String, state: TimerState, viewModel: FocusTimerViewModel) {
-    val history = remember(viewModel, parentId, state.focusRecordId) {
-        viewModel.focusHistory(parentId, state.focusRecordId)
+    val (parent, child) = remember(viewModel, parentId, state.focusRecordId, state.subTodoId) {
+        viewModel.focusProgress(parentId, state.focusRecordId, state.subTodoId)
     }.collectAsStateWithLifecycle(initialValue = null).value ?: return
-    val (task, durations) = history
-    val child = state.subTodoId?.let { id ->
-        viewModel.observeSubTodo(parentId, id).collectAsStateWithLifecycle(initialValue = null).value
-    }
-    val progress = durations.progress(task, state.elapsedSeconds)
+    fun TaskProgress.liveLabel() = copy(seconds = seconds + state.elapsedSeconds).label()
     val parentLabel = if (state.subTodoId == null) "累计专注" else "母任务进度"
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         child?.let {
-            Text("子任务累计 ${durations.progress(parentId, it, state.elapsedSeconds).label()}", fontSize = 14.sp, textAlign = TextAlign.Center)
+            Text("子任务累计 ${it.liveLabel()}", fontSize = 14.sp, textAlign = TextAlign.Center)
         }
-        Text("$parentLabel ${progress.label()}", fontSize = 14.sp, textAlign = TextAlign.Center,
+        Text("$parentLabel ${parent.liveLabel()}", fontSize = 14.sp, textAlign = TextAlign.Center,
             color = Color.White.copy(.94f))
     }
 }
