@@ -17,6 +17,8 @@
     <application
         android:name=".BananaClockApplication"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="BananaClock 香蕉时钟"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -26,12 +28,12 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Ongoing user initiated focus timer with notification controls" />
         </service>
-        <receiver android:name=".widget.TodoListWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/todo_list_widget_info" /></receiver>
-        <receiver android:name=".widget.QuickTimerWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_timer_widget_info" /></receiver>
-        <receiver android:name=".widget.CountdownWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/countdown_widget_info" /></receiver>
-        <receiver android:name=".widget.TodayStatsWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/today_stats_widget_info" /></receiver>
-        <receiver android:name=".widget.MonthlyHeatmapWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/monthly_heatmap_widget_info" /></receiver>
-        <receiver android:name=".widget.WeeklyOverviewWidgetReceiver" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/weekly_overview_widget_info" /></receiver>
+        <receiver android:name=".widget.TodoListWidgetReceiver" android:label="@string/widget_todo_list_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/todo_list_widget_info" /></receiver>
+        <receiver android:name=".widget.QuickTimerWidgetReceiver" android:label="@string/widget_quick_timer_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_timer_widget_info" /></receiver>
+        <receiver android:name=".widget.CountdownWidgetReceiver" android:label="@string/widget_countdown_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/countdown_widget_info" /></receiver>
+        <receiver android:name=".widget.TodayStatsWidgetReceiver" android:label="@string/widget_today_stats_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/today_stats_widget_info" /></receiver>
+        <receiver android:name=".widget.MonthlyHeatmapWidgetReceiver" android:label="@string/widget_monthly_heatmap_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/monthly_heatmap_widget_info" /></receiver>
+        <receiver android:name=".widget.WeeklyOverviewWidgetReceiver" android:label="@string/widget_weekly_overview_name" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/weekly_overview_widget_info" /></receiver>
         <receiver android:name=".service.TodoReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

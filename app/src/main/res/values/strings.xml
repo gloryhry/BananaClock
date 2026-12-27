@@ -1,0 +1,14 @@
+<resources>
+    <string name="widget_todo_list_name">待办清单</string>
+    <string name="widget_todo_list_description">查看并勾选待办，快速开始对应任务专注</string>
+    <string name="widget_quick_timer_name">快捷番茄</string>
+    <string name="widget_quick_timer_description">开始、恢复或查看当前番茄专注计时</string>
+    <string name="widget_countdown_name">置顶倒数日</string>
+    <string name="widget_countdown_description">展示置顶计划与目标日期剩余天数</string>
+    <string name="widget_today_stats_name">今日专注</string>
+    <string name="widget_today_stats_description">查看今天的专注次数、总时长与平均时长</string>
+    <string name="widget_monthly_heatmap_name">月度热力图</string>
+    <string name="widget_monthly_heatmap_description">通过月历色阶查看每日专注强度</string>
+    <string name="widget_weekly_overview_name">本周专注</string>
+    <string name="widget_weekly_overview_description">查看本周每日专注时长柱状分布</string>
+</resources>

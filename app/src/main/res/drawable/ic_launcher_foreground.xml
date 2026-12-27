@@ -1,0 +1,34 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- A curved banana peel frames a tomato-shaped focus clock. -->
+    <path
+        android:fillColor="#E5A11A"
+        android:pathData="M22,61 C22,43 35,28 52,24 C66,21 79,25 87,33 C77,30 69,31 61,33 C46,37 37,49 36,63 C35,72 39,79 47,84 C32,83 22,75 22,61 Z" />
+    <path
+        android:fillColor="#F4BD44"
+        android:pathData="M28,61 C29,48 38,37 49,32 C41,40 35,51 34,62 C34,69 37,75 42,79 C33,76 28,70 28,61 Z" />
+    <path
+        android:fillColor="#B97813"
+        android:pathData="M22,59 L18,56 L20,52 L25,55 Z M43,82 L42,88 L47,89 L50,84 Z" />
+
+    <!-- Tomato body with a pale clock face. -->
+    <path
+        android:fillColor="#EA5A4F"
+        android:pathData="M64,43 C70,42 75,46 79,49 C83,53 84,59 82,65 C80,73 73,79 64,80 C55,79 48,73 46,65 C44,59 46,53 50,49 C54,46 58,43 64,43 Z" />
+    <path
+        android:fillColor="#6A9B53"
+        android:pathData="M64,47 C59,46 57,43 57,40 C61,40 63,42 64,45 C65,41 68,39 72,40 C71,44 68,47 64,47 Z" />
+    <path
+        android:fillColor="#FFF9EA"
+        android:pathData="M64,51 C70.075,51 75,55.925 75,62 C75,68.075 70.075,73 64,73 C57.925,73 53,68.075 53,62 C53,55.925 57.925,51 64,51 Z" />
+    <path
+        android:fillColor="#592B45"
+        android:pathData="M63,55 L65,55 L65,62 L70,65 L69,67 L63,63 Z" />
+    <path
+        android:fillColor="#F4BD44"
+        android:pathData="M35,45 C38,40 43,36 48,33 C44,38 40,42 37,47 Z" />
+</vector>
