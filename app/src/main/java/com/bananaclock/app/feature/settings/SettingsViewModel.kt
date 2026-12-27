@@ -25,6 +25,7 @@ import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
 import com.bananaclock.app.data.preferences.WebDavCredentialStore
+import com.bananaclock.app.data.repository.LocalMediaResolver
 import com.bananaclock.app.data.sync.LocalBackupManager
 import com.bananaclock.app.data.sync.SyncWorker
 import com.bananaclock.app.data.sync.WebDavSyncAdapter
@@ -79,6 +80,7 @@ class SettingsViewModel @Inject constructor(
     private val webDav: WebDavSyncAdapter,
     private val credentials: WebDavCredentialStore,
     private val mediaDao: CustomMediaDao,
+    private val localMedia: LocalMediaResolver,
     @param:ApplicationContext private val context: Context,
     private val updates: UpdateRepository,
 ) : ViewModel() {
@@ -212,13 +214,17 @@ class SettingsViewModel @Inject constructor(
 
     fun exportJson(uri: Uri) = runIo("导出失败") {
         backup.write(uri) { backup.exportJson(it) }
-        "JSON 备份已导出"
+        "JSON 数据备份已导出（不包含自定义图片和音频文件）"
     }
 
     fun importJson(uri: Uri) = runIo("恢复失败") {
-        backup.importJson(backup.read(uri))
+        val applied = backup.importJson(backup.read(uri))
         refreshAfterMerge()
-        "备份已合并恢复"
+        buildString {
+            append("备份已合并恢复（媒体文件不随备份迁移）")
+            if (applied.skippedLegacyMediaCount > 0) append("；已跳过 ${applied.skippedLegacyMediaCount} 条旧媒体路径记录")
+            if (applied.scheduleWarnings.isNotEmpty()) append("；").append(applied.scheduleWarnings.joinToString("；"))
+        }
     }
 
     fun exportCsv(uri: Uri, type: String) = runIo("CSV 导出失败") {
@@ -247,7 +253,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private suspend fun copyMedia(uri: Uri, type: String) {
-        val directory = mediaDirectory(type)
+        val directory = localMedia.directory(type)
         check(directory.isDirectory || directory.mkdirs()) { "无法创建媒体目录" }
         val resolver = context.contentResolver
         val label = runCatching {
@@ -296,7 +302,7 @@ class SettingsViewModel @Inject constructor(
             val file = privateCopy(asset)
             // Older imports could share a path. Keep a copy while another live row uses it.
             val shared = file != null && active.any {
-                it.id != id && File(it.localFilePath).name == file.name && privateCopy(it) == file
+                it.id != id && privateCopy(it) == file
             }
             mediaDao.softDelete(id, maxOf(asset.updatedAt, System.currentTimeMillis()))
             when {
@@ -310,28 +316,7 @@ class SettingsViewModel @Inject constructor(
         save { if (it.homeWallpaperPreset == key) it.copy(homeWallpaperPreset = "none") else it }
     }
 
-    private fun mediaDirectory(type: String): File {
-        val folder = when (type) {
-            "IMAGE" -> "media/images"
-            "AUDIO" -> "media/audio"
-            else -> error("不支持的媒体类型")
-        }
-        val directory = File(context.filesDir, folder)
-        check(directory.canonicalFile == File(context.filesDir.canonicalFile, folder)) { "媒体目录无效" }
-        return directory
-    }
-
-    // A restored record is not proof of ownership. Reject traversal, symlinks and external paths.
-    private fun privateCopy(asset: CustomMediaAssetEntity): File? = runCatching {
-        val directory = mediaDirectory(asset.type)
-        val recorded = File(asset.localFilePath)
-        val canonicalDir = directory.canonicalFile
-        // Android may expose filesDir through an alias. Always operate on the checked private child.
-        File(canonicalDir, recorded.name).takeIf { expected ->
-            (recorded.parentFile == directory || recorded.parentFile == canonicalDir) &&
-                recorded.canonicalFile == expected && expected.isFile
-        }
-    }.getOrNull()
+    private fun privateCopy(asset: CustomMediaAssetEntity): File? = localMedia.privateCopy(asset)
 
     fun refreshWidgets() {
         pendingRefresh?.cancel()

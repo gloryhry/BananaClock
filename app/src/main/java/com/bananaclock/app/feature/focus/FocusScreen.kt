@@ -48,9 +48,8 @@ import com.bananaclock.app.core.model.TimerState
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.core.util.TaskProgress
-import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
+import com.bananaclock.app.data.repository.LocalMedia
 import com.bananaclock.app.feature.lock.LockPermissionHelper
-import java.io.File
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -165,7 +164,7 @@ private fun RunningFocus(
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(backdrop.colors))) {
             if (image != null) {
-                AsyncImage(File(image.localFilePath), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                AsyncImage(image.file, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             }
             Box(Modifier.matchParentSize().background(Color.Black.copy(if (image != null) .49f else .09f)))
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -241,7 +240,7 @@ private fun RunningFocus(
     }
     when (panel) {
         Panel.SOUND -> FocusSoundSheet(viewModel, dismiss)
-        Panel.SCENE -> Backdrops(images, scene, style, dismiss, { viewModel.setClockStyle(it) }) {
+        Panel.SCENE -> Backdrops(images, image?.id ?: backdrop.key, style, dismiss, { viewModel.setClockStyle(it) }) {
             scene = it
             viewModel.backdrop = it
             dismiss()
@@ -441,7 +440,7 @@ internal fun FocusSoundSheet(viewModel: FocusTimerViewModel, dismiss: () -> Unit
 
 @Composable
 private fun Backdrops(
-    images: List<CustomMediaAssetEntity>, selected: String, style: String, dismiss: () -> Unit,
+    images: List<LocalMedia>, selected: String, style: String, dismiss: () -> Unit,
     setStyle: (String) -> Unit, choose: (String) -> Unit,
 ) {
     TomatoBottomSheet("时钟与背景", dismiss) {
@@ -456,7 +455,7 @@ private fun Backdrops(
             }
             items(images, key = { it.id }) { image ->
                 SceneTile(image.id == selected, image.displayName, { choose(image.id) }) {
-                    AsyncImage(File(image.localFilePath), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(image.file, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
             }
         }

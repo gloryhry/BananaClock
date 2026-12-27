@@ -12,12 +12,69 @@ import kotlinx.serialization.json.Json
 import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.bananaclock.app.service.LockScheduleCoordinator
+import kotlinx.coroutines.CancellationException
+
+data class SnapshotApplyResult(
+    val snapshot: SyncSnapshot,
+    val skippedLegacyMediaCount: Int = 0,
+    val scheduleWarnings: List<String> = emptyList(),
+)
 
 @Singleton
-class LocalBackupManager @Inject constructor(private val database: BananaClockDatabase, @param:ApplicationContext private val context: Context) {
+class LocalBackupManager @Inject constructor(
+    private val database: BananaClockDatabase,
+    @param:ApplicationContext private val context: Context,
+    private val lockScheduleCoordinator: LockScheduleCoordinator,
+) {
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
 
-    suspend fun snapshot(): SyncSnapshot = SyncSnapshot(
+    /** A consistent snapshot. Device-local media records are deliberately never serialized. */
+    suspend fun snapshot(): SyncSnapshot = database.withTransaction { readSnapshotInTransaction() }
+
+    suspend fun exportJson(output: OutputStream) { output.use { stream -> stream.write(json.encodeToString(snapshot()).toByteArray(Charsets.UTF_8)) } }
+
+    /** Import a v1 JSON backup atomically; legacy media paths are ignored and left local-only. */
+    suspend fun importJson(input: String, merge: Boolean = true): SnapshotApplyResult {
+        require(input.length <= 30_000_000) { "备份文件过大" }
+        val incoming = json.decodeFromString<SyncSnapshot>(input)
+        require(incoming.schemaVersion in 1..1) { "暂不支持此备份版本" }
+        return applySnapshot(incoming, merge)
+    }
+
+    /** Re-reads Room inside the same transaction that merges and applies an incoming WebDAV snapshot. */
+    suspend fun mergeRemote(incoming: SyncSnapshot?): SnapshotApplyResult = applySnapshot(incoming, merge = true)
+
+    private suspend fun applySnapshot(incoming: SyncSnapshot?, merge: Boolean): SnapshotApplyResult {
+        val (result, changedScheduleIds) = database.withTransaction {
+            val current = readSnapshotInTransaction()
+            val safeIncoming = incoming?.copy(mediaAssets = emptyList())
+            val merged = when {
+                safeIncoming == null -> current
+                merge -> SyncMerger.merge(current, safeIncoming).copy(mediaAssets = emptyList())
+                else -> safeIncoming
+            }
+            writeSnapshotInTransaction(merged)
+            val before = current.lockSchedules.associateBy { it.id }
+            val after = merged.lockSchedules.associateBy { it.id }
+            val changed = (before.keys + after.keys).filterTo(mutableSetOf()) { before[it] != after[it] }
+            SnapshotApplyResult(
+                snapshot = merged,
+                skippedLegacyMediaCount = incoming?.mediaAssets?.size ?: 0,
+            ) to changed
+        }
+
+        val warnings = if (changedScheduleIds.isEmpty()) emptyList() else try {
+            lockScheduleCoordinator.reconcile(changedScheduleIds).warnings
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            listOf(error.message ?: "定时锁机闹钟尚未完成更新")
+        }
+        return result.copy(scheduleWarnings = warnings)
+    }
+
+    private suspend fun readSnapshotInTransaction() = SyncSnapshot(
         collections = database.todoCollectionDao().getAllRaw(),
         todos = database.todoItemDao().getAllRaw(),
         subtodos = database.subTodoDao().getAllRaw(),
@@ -28,30 +85,21 @@ class LocalBackupManager @Inject constructor(private val database: BananaClockDa
         achievements = database.achievementDao().getAllRaw(),
         studyRooms = database.studyRoomDao().getAllRaw(),
         studyRoomMembers = database.studyRoomMemberDao().getAllRaw(),
-        mediaAssets = database.customMediaDao().getAllRaw(),
+        // Keep customMediaAssets in Room, but never export or import device-absolute paths.
+        mediaAssets = emptyList(),
     )
 
-    suspend fun exportJson(output: OutputStream) { output.use { stream -> stream.write(json.encodeToString(snapshot()).toByteArray(Charsets.UTF_8)) } }
-
-    suspend fun importJson(input: String, merge: Boolean = true) {
-        require(input.length <= 30_000_000) { "备份文件过大" }
-        val incoming = json.decodeFromString<SyncSnapshot>(input)
-        require(incoming.schemaVersion in 1..1) { "暂不支持此备份版本" }
-        val local = if (merge) snapshot() else SyncSnapshot()
-        val merged = SyncMerger.merge(local, incoming)
-        database.withTransaction {
-            database.todoCollectionDao().upsertAll(merged.collections)
-            database.todoItemDao().upsertAll(merged.todos)
-            database.subTodoDao().upsertAll(merged.subtodos)
-            database.focusRecordDao().upsertAll(merged.focusRecords)
-            database.lockScheduleDao().upsertAll(merged.lockSchedules)
-            database.futurePlanDao().upsertAll(merged.futurePlans)
-            database.sleepCheckinDao().upsertAll(merged.sleepCheckins)
-            database.achievementDao().upsertAll(merged.achievements)
-            database.studyRoomDao().upsertAll(merged.studyRooms)
-            database.studyRoomMemberDao().upsertAll(merged.studyRoomMembers)
-            database.customMediaDao().upsertAll(merged.mediaAssets)
-        }
+    private suspend fun writeSnapshotInTransaction(snapshot: SyncSnapshot) {
+        database.todoCollectionDao().upsertAll(snapshot.collections)
+        database.todoItemDao().upsertAll(snapshot.todos)
+        database.subTodoDao().upsertAll(snapshot.subtodos)
+        database.focusRecordDao().upsertAll(snapshot.focusRecords)
+        database.lockScheduleDao().upsertAll(snapshot.lockSchedules)
+        database.futurePlanDao().upsertAll(snapshot.futurePlans)
+        database.sleepCheckinDao().upsertAll(snapshot.sleepCheckins)
+        database.achievementDao().upsertAll(snapshot.achievements)
+        database.studyRoomDao().upsertAll(snapshot.studyRooms)
+        database.studyRoomMemberDao().upsertAll(snapshot.studyRoomMembers)
     }
 
     suspend fun read(uri: Uri): String = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("无法读取备份文件")

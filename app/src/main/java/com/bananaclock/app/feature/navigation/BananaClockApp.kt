@@ -46,6 +46,7 @@ import com.bananaclock.app.feature.stats.StatsScreen
 import com.bananaclock.app.feature.todo.TodoCollectionScreen
 import com.bananaclock.app.feature.todo.TodoScreen
 import com.bananaclock.app.service.FocusTimerRuntime
+import java.io.File
 
 private enum class Destination(val tab: TomatoTab) {
     TODO(TomatoTab("待办", Icons.Rounded.CheckCircleOutline, Icons.Rounded.CheckCircle)),
@@ -64,7 +65,7 @@ private sealed interface FocusLaunchRequest {
 }
 
 @Composable
-fun BananaClockApp(settings: UserSettings, wallpaper: String?, shortcut: Intent?, todos: TodoItemDao,
+fun BananaClockApp(settings: UserSettings, wallpaper: File?, shortcut: Intent?, todos: TodoItemDao,
                    subTodos: SubTodoDao, onConsumed: () -> Unit) {
     val timer by FocusTimerRuntime.state.collectAsStateWithLifecycle()
     val tabs = Destination.entries.filter {

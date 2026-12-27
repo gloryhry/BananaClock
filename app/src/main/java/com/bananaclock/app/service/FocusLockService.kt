@@ -25,15 +25,12 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.bananaclock.app.MainActivity
-import com.bananaclock.app.core.util.LockScheduleEvaluator
 import com.bananaclock.app.data.local.dao.LockScheduleDao
 import com.bananaclock.app.data.local.entity.LockScheduleEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.feature.lock.LockPermissionHelper
 import com.bananaclock.app.feature.lock.LockPolicyStore
 import dagger.hilt.android.AndroidEntryPoint
-import java.time.Duration
-import java.time.LocalTime
 import java.time.ZonedDateTime
 import javax.inject.Inject
 import kotlin.math.abs
@@ -100,8 +97,8 @@ class FocusLockService : Service() {
                     intent.action == ACTION_START_FOCUS -> focusEnd = end
                     intent.getBooleanExtra(EXTRA_MANUAL, false) -> manualEnd = maxOf(manualEnd, end)
                     else -> {
-                        // The existing alarm/boot receiver uses startFree without a schedule id.
-                        // Resolve its actual window from Room instead of trusting a delayed alarm's duration.
+                        // This is only a bridge until the first Room emission. The session must
+                        // disappear, not become a manual lock, if its schedule has since changed.
                         pendingFreeEnd = maxOf(pendingFreeEnd, end)
                         watchSchedules()
                     }
@@ -128,8 +125,7 @@ class FocusLockService : Service() {
         if (scheduleWatch != null) return
         scheduleWatch = scope.launch {
             schedules.observeAll().catch { emit(emptyList()) }.collect { rows ->
-                scheduleRows = rows.filter { it.isEnabled && !it.isDeleted &&
-                    it.startMinutesOfDay in 0..1439 && it.endMinutesOfDay in 0..1439 }
+                scheduleRows = rows.filter { it.canSchedule() }
             }
         }
     }
@@ -143,19 +139,15 @@ class FocusLockService : Service() {
         val rows = scheduleRows
         if (rows != null && (pendingFreeEnd > 0L || followingSchedules)) {
             val now = ZonedDateTime.now()
-            val local = now.toLocalDateTime()
             for (row in rows) {
-                if (!LockScheduleEvaluator.isActive(row.startMinutesOfDay, row.endMinutesOfDay, row.daysOfWeekMask, local)) continue
-                val endTime = LocalTime.of(row.endMinutesOfDay / 60, row.endMinutesOfDay % 60)
-                val date = if (now.toLocalTime() < endTime) now.toLocalDate() else now.toLocalDate().plusDays(1)
-                val end = date.atTime(endTime).atZone(now.zone).withLaterOffsetAtOverlap()
-                scheduledEnd = maxOf(scheduledEnd, elapsed + Duration.between(now, end).toMillis())
+                val window = row.activeWindow(now) ?: continue
+                scheduledEnd = maxOf(scheduledEnd, elapsed + window.end - now.toInstant().toEpochMilli())
                 scheduleStrict = scheduleStrict || row.strictMode
             }
             followingSchedules = scheduledEnd > elapsed
-            if (!followingSchedules) manualEnd = maxOf(manualEnd, pendingFreeEnd)
             pendingFreeEnd = 0L
         }
+        hasScheduledSource = maxOf(scheduledEnd, pendingFreeEnd) > elapsed
         val end = maxOf(manualEnd, focusEnd, scheduledEnd, pendingFreeEnd)
         if (end <= elapsed) {
             shutdown()
@@ -250,6 +242,7 @@ class FocusLockService : Service() {
         navigatingUntil = 0L
         notifiedEnd = 0L
         mutableRemaining.value = 0L
+        hasScheduledSource = false
         mutableActive.value = false
     }
 
@@ -281,21 +274,24 @@ class FocusLockService : Service() {
         private val mutableRemaining = MutableStateFlow(0L)
         internal val remainingSeconds: StateFlow<Long> = mutableRemaining.asStateFlow()
 
-        fun startFree(context: Context, durationMinutes: Int) = start(context, ACTION_START_FREE, durationMinutes)
+        @Volatile private var hasScheduledSource = false
+
+        internal fun startScheduled(context: Context, remainingMillis: Long) =
+            start(context, ACTION_START_FREE, remainingMillis)
 
         internal fun startManual(context: Context, durationMinutes: Int) =
-            start(context, ACTION_START_FREE, durationMinutes.coerceIn(5, 240), manual = true)
+            start(context, ACTION_START_FREE, durationMinutes.coerceIn(5, 240) * 60_000L, manual = true)
 
-        fun startForFocus(context: Context, durationMinutes: Int) = start(context, ACTION_START_FOCUS, durationMinutes)
+        fun startForFocus(context: Context, durationMinutes: Int) = start(context, ACTION_START_FOCUS, durationMinutes * 60_000L)
 
         private fun canMonitor(context: Context) = runCatching {
             LockPermissionHelper.hasUsageAccess(context) && LockPermissionHelper.hasOverlay(context)
         }.getOrDefault(false)
 
-        private fun start(context: Context, action: String, minutes: Int, manual: Boolean = false) {
-            if (minutes <= 0 || !canMonitor(context)) return
+        private fun start(context: Context, action: String, durationMillis: Long, manual: Boolean = false) {
+            if (durationMillis <= 0 || !canMonitor(context)) return
             val intent = Intent(context, FocusLockService::class.java).setAction(action)
-                .putExtra(EXTRA_DURATION_MILLIS, minutes * 60_000L).putExtra(EXTRA_MANUAL, manual)
+                .putExtra(EXTRA_DURATION_MILLIS, durationMillis).putExtra(EXTRA_MANUAL, manual)
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (_: RuntimeException) {
@@ -312,6 +308,8 @@ class FocusLockService : Service() {
         }
 
         fun stopScheduled(context: Context) {
+            // Recovery runs even with no service or only a manual/focus session. Do not start one.
+            if (!hasScheduledSource) return
             try {
                 context.startService(Intent(context, FocusLockService::class.java).setAction(ACTION_STOP_SCHEDULE))
             } catch (_: IllegalStateException) {

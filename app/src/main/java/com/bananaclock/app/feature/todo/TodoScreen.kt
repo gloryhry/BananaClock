@@ -61,13 +61,13 @@ import com.bananaclock.app.core.util.GoalDraft
 import com.bananaclock.app.core.util.goalDraft
 import com.bananaclock.app.core.util.resolveGoal
 import com.bananaclock.app.data.repository.GoalSaveResult
+import com.bananaclock.app.data.repository.LocalMedia
 import com.bananaclock.app.core.util.taskDurationText
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
 import com.bananaclock.app.core.util.RepeatRuleCalculator
 import com.bananaclock.app.data.local.entity.*
 import com.bananaclock.app.feature.lock.LockPermissionHelper
-import java.io.File
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -416,10 +416,10 @@ private fun SwipeableTodo(
 }
 
 @Composable
-internal fun BoxScope.TodoCover(colors: List<Color>, photo: CustomMediaAssetEntity?, completed: Boolean = false) {
+internal fun BoxScope.TodoCover(colors: List<Color>, photo: LocalMedia?, completed: Boolean = false) {
     Box(Modifier.matchParentSize().background(Brush.horizontalGradient(colors)))
     if (photo != null) {
-        AsyncImage(File(photo.localFilePath), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        AsyncImage(photo.file, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
     }
     Canvas(Modifier.matchParentSize()) {
         if (photo == null) {
@@ -451,7 +451,7 @@ internal fun TodoCheck(checked: Boolean, title: String, onCover: Boolean = false
 
 @Composable
 private fun TodoGradientCard(
-    item: TodoItemEntity, collection: String?, photo: CustomMediaAssetEntity?, compact: Boolean,
+    item: TodoItemEntity, collection: String?, photo: LocalMedia?, compact: Boolean,
     children: List<SubTodoItemEntity>, durations: TaskDurations, onToggleChild: (SubTodoItemEntity) -> Unit,
     onStartChild: (SubTodoItemEntity) -> Unit, onEditChild: (SubTodoItemEntity) -> Unit,
     onToggle: () -> Unit, open: () -> Unit, start: () -> Unit,
@@ -563,7 +563,7 @@ private fun clockLabel(minutes: Int) = String.format(Locale.ROOT, "%02d:%02d", m
 @Composable
 private fun TodoEditorBottomSheet(
     item: TodoItemEntity, creating: Boolean, collections: List<TodoCollectionEntity>,
-    storedChildren: List<SubTodoItemEntity>, images: List<CustomMediaAssetEntity>,
+    storedChildren: List<SubTodoItemEntity>, images: List<LocalMedia>,
     viewModel: TodoViewModel, update: (TodoItemEntity) -> Unit, dismiss: () -> Unit,
 ) {
     // Resolve legacy goal flags before changing the task type, not after.
@@ -821,7 +821,7 @@ internal fun CardSwatches(chosen: TodoCardPreset?, choose: (TodoCardPreset) -> U
 }
 
 @Composable
-internal fun TodoPhotoPicker(images: List<CustomMediaAssetEntity>, selectedKey: String?, choose: (String) -> Unit) {
+internal fun TodoPhotoPicker(images: List<LocalMedia>, selectedKey: String?, choose: (String) -> Unit) {
     val c = BananaTheme.colors
     Text("本地图片", style = MaterialTheme.typography.labelLarge)
     if (selectedKey?.startsWith("custom:") == true && images.none { "custom:${it.id}" == selectedKey }) {
@@ -839,7 +839,7 @@ internal fun TodoPhotoPicker(images: List<CustomMediaAssetEntity>, selectedKey: 
                     .border(2.dp, if (active) c.accent else Color.Transparent, shape)
                     .selectable(active) { choose(key) }, Alignment.Center) {
                     Icon(Icons.Rounded.Image, null, tint = c.textMuted)
-                    AsyncImage(File(image.localFilePath), image.displayName, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(image.file, image.displayName, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     if (active) Icon(Icons.Rounded.Check, "已选中", Modifier.background(c.accent, CircleShape).padding(4.dp), Color.White)
                 }
             }

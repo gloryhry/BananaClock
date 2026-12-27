@@ -11,7 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bananaclock.app.data.local.dao.LockScheduleDao
 import com.bananaclock.app.data.local.entity.LockScheduleEntity
-import com.bananaclock.app.service.LockScheduleManager
+import com.bananaclock.app.service.LockScheduleCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.text.Collator
@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 class LockViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val schedulesDao: LockScheduleDao,
+    private val coordinator: LockScheduleCoordinator,
     private val policy: LockPolicyStore,
 ) : ViewModel() {
     val schedules = schedulesDao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -117,7 +118,7 @@ class LockViewModel @Inject constructor(
         updateAlarms {
             val updated = item.copy(updatedAt = System.currentTimeMillis())
             schedulesDao.upsert(updated)
-            if (updated.isDeleted || !updated.isEnabled) cancel(updated.id) else reschedule(updated)
+            coordinator.reconcile(setOf(updated.id))
         }
     }
 
@@ -127,15 +128,16 @@ class LockViewModel @Inject constructor(
         exactAlarmGranted = granted
         if (previous != granted) {
             // Revoking exact-alarm access can kill the process and cancel alarms. Reconcile on first entry too.
-            updateAlarms { schedulesDao.getEnabled().forEach { reschedule(it) } }
+            updateAlarms { coordinator.reconcileAll() }
         }
     }
 
-    private fun updateAlarms(block: suspend LockScheduleManager.() -> Unit) {
+    private fun updateAlarms(block: suspend () -> LockScheduleCoordinator.Result) {
         viewModelScope.launch {
             try {
                 scheduleWrites.withLock {
-                    withContext(Dispatchers.IO) { LockScheduleManager(context).block() }
+                    val result = withContext(Dispatchers.IO) { block() }
+                    result.warnings.forEach { notices.trySend(it) }
                 }
             } catch (e: CancellationException) {
                 throw e

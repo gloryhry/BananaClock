@@ -12,9 +12,9 @@ import com.bananaclock.app.core.model.FocusTarget
 import com.bananaclock.app.core.model.TimerPhase
 import com.bananaclock.app.core.model.TimingMode
 import com.bananaclock.app.core.util.progress
-import com.bananaclock.app.data.local.dao.CustomMediaDao
 import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
+import com.bananaclock.app.data.repository.LocalMediaResolver
 import com.bananaclock.app.data.repository.TodoRepository
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
@@ -25,15 +25,15 @@ import com.bananaclock.app.service.FocusTimerRuntime
 import com.bananaclock.app.service.FocusTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 @HiltViewModel
 class FocusTimerViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    media: CustomMediaDao,
+    private val media: LocalMediaResolver,
     private val subTodos: SubTodoDao,
     private val todoRepository: TodoRepository,
     private val preferences: UserPreferencesDataStore,
@@ -70,14 +70,14 @@ class FocusTimerViewModel @Inject constructor(
     }
 
     val studyMotto = settings.map { it.studyMotto }.stateIn(viewModelScope, sharing, "")
-    private val assets = media.observeAll().stateIn(viewModelScope, sharing, emptyList())
-    val customImages = assets.map { rows -> rows.filter { it.type == "IMAGE" } }.stateIn(viewModelScope, sharing, emptyList())
-    val customAudios = assets.map { rows -> rows.filter { it.type == "AUDIO" } }.stateIn(viewModelScope, sharing, emptyList())
+    val customImages = media.observeAvailable("IMAGE").stateIn(viewModelScope, sharing, emptyList())
+    val customAudios = media.observeAvailable("AUDIO").stateIn(viewModelScope, sharing, emptyList())
     var backdrop = "tomato_dusk"
     private val quote = MutableStateFlow(TomatoQuotes.random())
     val currentQuote = quote.asStateFlow()
     private val noise = ProceduralNoiseEngine(viewModelScope)
     private val local = CustomAudioTrackPlayer()
+    private var pendingPlayback: Job? = null
     private val mix = MutableStateFlow<Map<String, Float>>(emptyMap())
     val activeNoiseVolumes = mix.asStateFlow()
     private val audioId = MutableStateFlow<String?>(null)
@@ -94,7 +94,7 @@ class FocusTimerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            assets.collect { list ->
+            customAudios.collect { list ->
                 val id = audioId.value
                 if (id != null && list.none { it.id == id }) playCustomAudio(null)
             }
@@ -185,14 +185,17 @@ class FocusTimerViewModel @Inject constructor(
     }
 
     fun playCustomAudio(id: String?) {
-        local.release()
-        audioId.value = null
-        if (id != null && state.value.active) {
-            val asset = assets.value.firstOrNull { it.id == id && it.type == "AUDIO" }
-            val file = asset?.let { File(it.localFilePath) }
-            val audioDirectory = File(context.filesDir, "media/audio")
-            val valid = runCatching { file != null && file.isFile && file.canonicalFile.parentFile == audioDirectory.canonicalFile }.getOrDefault(false)
-            if (file != null && valid) {
+        stopCustomAudio()
+        if (id == null || !state.value.active) {
+            updateSoundRecord()
+            return
+        }
+        val session = state.value.startedAtMillis
+        pendingPlayback = viewModelScope.launch {
+            // A private copy may have been removed since the picker was displayed.
+            val file = media.observeFile("AUDIO", id).first()
+            if (!state.value.active || state.value.startedAtMillis != session) return@launch
+            if (file != null && customAudios.value.any { it.id == id && it.file == file }) {
                 audioId.value = id
                 local.play(file.absolutePath) {
                     audioId.value = null
@@ -200,8 +203,8 @@ class FocusTimerViewModel @Inject constructor(
                     Toast.makeText(context, "音频无法播放，请检查文件格式", Toast.LENGTH_SHORT).show()
                 }
             } else Toast.makeText(context, "本地文件不存在，请重新导入", Toast.LENGTH_SHORT).show()
+            updateSoundRecord()
         }
-        updateSoundRecord()
     }
 
     fun setCustomVolume(volume: Float) {
@@ -222,11 +225,16 @@ class FocusTimerViewModel @Inject constructor(
         }
     }
 
+    private fun stopCustomAudio() {
+        pendingPlayback?.cancel()
+        local.release()
+        audioId.value = null
+    }
+
     private fun stopSound() {
         noise.stopAll()
-        local.release()
+        stopCustomAudio()
         mix.value = emptyMap()
-        audioId.value = null
     }
 
     override fun onCleared() { stopSound() }

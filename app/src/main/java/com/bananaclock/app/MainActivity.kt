@@ -11,11 +11,11 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bananaclock.app.core.theme.BananaClockTheme
 import com.bananaclock.app.core.theme.BananaTheme
-import com.bananaclock.app.data.local.dao.CustomMediaDao
 import com.bananaclock.app.data.local.dao.SubTodoDao
 import com.bananaclock.app.data.local.dao.TodoItemDao
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
+import com.bananaclock.app.data.repository.LocalMediaResolver
 import com.bananaclock.app.feature.navigation.BananaClockApp
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -23,7 +23,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var preferences: UserPreferencesDataStore
-    @Inject lateinit var media: CustomMediaDao
+    @Inject lateinit var media: LocalMediaResolver
     @Inject lateinit var todos: TodoItemDao
     @Inject lateinit var subTodos: SubTodoDao
     private var shortcut by mutableStateOf<Intent?>(null)
@@ -39,13 +39,19 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settings by preferences.settings.collectAsStateWithLifecycle(initialValue = UserSettings())
-            val assets by remember { media.observeAll() }.collectAsStateWithLifecycle(initialValue = emptyList())
+            val wallpaper = settings.homeWallpaperPreset
+            val custom = wallpaper.startsWith("custom:")
+            val background = if (custom) key(wallpaper) {
+                remember { media.observeFile("IMAGE", wallpaper.removePrefix("custom:")) }
+                    .collectAsStateWithLifecycle(initialValue = null).value
+            } else null
+            val hasWallpaper = if (custom) background != null else wallpaper != "none"
             val darkTheme = when (settings.themeMode) {
                 "DARK" -> true
                 "LIGHT" -> false
                 else -> null
             }
-            BananaClockTheme(darkTheme, settings.themePalette, settings.cardOpacity / 100f, settings.homeWallpaperPreset != "none") {
+            BananaClockTheme(darkTheme, settings.themePalette, settings.cardOpacity / 100f, hasWallpaper) {
                 val view = LocalView.current
                 val isDark = BananaTheme.colors.isDark
                 SideEffect {
@@ -54,8 +60,7 @@ class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !isDark
                     }
                 }
-                val background = assets.firstOrNull { it.type == "IMAGE" && "custom:${it.id}" == settings.homeWallpaperPreset }
-                BananaClockApp(settings, background?.localFilePath, shortcut, todos, subTodos, onConsumed = { shortcut = null })
+                BananaClockApp(settings, background, shortcut, todos, subTodos, onConsumed = { shortcut = null })
             }
         }
     }

@@ -33,7 +33,7 @@ import com.bananaclock.app.core.util.TaskDurations
 import com.bananaclock.app.core.util.progress
 import com.bananaclock.app.core.util.countTaskUnits
 import com.bananaclock.app.core.util.expandPendingFocusTargets
-import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
+import com.bananaclock.app.data.repository.LocalMedia
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoCollectionEntity
 import java.util.Locale
@@ -150,7 +150,7 @@ fun TodoCollectionScreen(
 
 @Composable
 private fun CollectionBoardCard(
-    group: TodoCollectionEntity, photo: CustomMediaAssetEntity?, total: Int, pending: List<FocusTarget>,
+    group: TodoCollectionEntity, photo: LocalMedia?, total: Int, pending: List<FocusTarget>,
     children: Map<String, List<SubTodoItemEntity>>, durations: TaskDurations, expanded: Boolean,
     open: () -> Unit, manage: () -> Unit, togglePreview: () -> Unit,
     toggleTask: (FocusTarget) -> Unit, start: (FocusTarget) -> Unit, startChain: () -> Unit,
@@ -240,7 +240,7 @@ private fun CollectionIcon(iconKey: String) {
 
 @Composable
 private fun CollectionEditor(
-    item: TodoCollectionEntity, creating: Boolean, images: List<CustomMediaAssetEntity>, update: (TodoCollectionEntity) -> Unit,
+    item: TodoCollectionEntity, creating: Boolean, images: List<LocalMedia>, update: (TodoCollectionEntity) -> Unit,
     dismiss: () -> Unit, save: () -> Unit, remove: () -> Unit,
 ) {
     var confirming by rememberSaveable { mutableStateOf(false) }

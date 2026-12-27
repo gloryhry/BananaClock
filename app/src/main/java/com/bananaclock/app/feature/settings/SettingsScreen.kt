@@ -139,8 +139,10 @@ fun SettingsScreen(
                     }
                 }
                 Sheet.BACKUP -> {
-                    TomatoPrimaryButton("导出完整 JSON 备份") { panel = null; exportJson.launch("BananaClock-backup.json") }
-                    TomatoSecondaryButton("从 JSON 备份合并恢复") { panel = null; importJson.launch(arrayOf("application/json", "text/*")) }
+                    Text("JSON 备份不包含自定义图片和音频。请另存原文件，换机后重新导入并选择。",
+                        color = BananaTheme.colors.textSecondary)
+                    TomatoPrimaryButton("导出 JSON 数据备份") { panel = null; exportJson.launch("BananaClock-backup.json") }
+                    TomatoSecondaryButton("从 JSON 数据备份合并恢复") { panel = null; importJson.launch(arrayOf("application/json", "text/*")) }
                     HorizontalDivider()
                     TomatoSegmentBar(listOf("专注记录", "待办列表"), if (csv == "focus") 0 else 1, { csv = if (it == 0) "focus" else "todo" })
                     TomatoSecondaryButton("导出 CSV") { panel = null; exportCsv.launch("BananaClock-$csv.csv") }
@@ -238,8 +240,8 @@ private fun AppearanceSettings(settings: UserSettings, vm: SettingsViewModel, op
     val c = BananaTheme.colors
     val media by vm.media.collectAsStateWithLifecycle()
     val images = remember(media) { media.filter { it.asset.type == "IMAGE" && it.file != null } }
-    val wallpaper = settings.homeWallpaperPreset
-    val selectedImage = images.find { it.wallpaperKey == wallpaper }
+    val selectedImage = images.find { it.wallpaperKey == settings.homeWallpaperPreset }
+    val wallpaper = settings.homeWallpaperPreset.takeUnless { it.startsWith("custom:") && selectedImage == null } ?: "none"
     TomatoSegmentBar(modeNames, modes.indexOf(settings.themeMode).coerceAtLeast(0), { vm.setThemeMode(modes[it]) })
     PalettePicker(settings.themePalette, vm::setPalette)
 
@@ -274,7 +276,7 @@ private fun AppearanceSettings(settings: UserSettings, vm: SettingsViewModel, op
     }
     SettingSlider("卡片不透明度", settings.cardOpacity, 70..100, 1, "%", vm::setCardOpacity) { opacity ->
         Box(Modifier.fillMaxWidth().clip(CardShape).border(1.dp, c.cardBorder, CardShape)) {
-            HomeWallpaperBackdrop(wallpaper, selectedImage?.file?.path, Modifier.matchParentSize())
+            HomeWallpaperBackdrop(wallpaper, selectedImage?.file, Modifier.matchParentSize())
             Row(Modifier.fillMaxWidth().padding(16.dp).background(c.cardSurface.copy(alpha = opacity / 100f), CardShape)
                 .padding(14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Timer, null, tint = c.accent)
@@ -417,7 +419,7 @@ private fun MediaLibrary(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(target.asset.displayName, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("仅移除应用内的副本，设备中的原文件会保留。")
+                    Text(if (target.file == null) "本机副本缺失，仅移除这条记录。" else "仅移除应用内的副本，设备中的原文件会保留。")
                     if (active) Text("首页壁纸将恢复为「纯净」。", color = c.accent)
                 }
             },
@@ -440,7 +442,7 @@ private fun MediaRow(item: LibraryItem, active: Boolean, setWallpaper: (String) 
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                 Text(asset.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                 when {
-                    item.file == null -> Text("本机无副本，请重新导入", color = c.textSecondary, fontSize = 12.sp)
+                    item.file == null -> Text("本机副本缺失，可删除记录或重新导入", color = c.textSecondary, fontSize = 12.sp)
                     asset.type == "IMAGE" -> TomatoTagChip(if (active) "取消首页壁纸" else "设为首页壁纸", active, {
                         setWallpaper(if (active) "none" else item.wallpaperKey)
                     })
@@ -510,6 +512,8 @@ private fun WebDav(settings: UserSettings, vm: SettingsViewModel, back: () -> Un
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(PagePadding)) {
             TomatoSurfaceCard {
                 Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                    Text("请填写最终的 HTTPS 地址。同步需要服务器支持强 ETag 和条件写入，且不包含自定义图片和音频。",
+                        style = MaterialTheme.typography.bodySmall, color = BananaTheme.colors.textSecondary)
                     TomatoInputField(settings.webDavUrl, vm::setWebDavUrl, "https://", "服务器 URL")
                     TomatoInputField(settings.webDavUsername, vm::setWebDavUsername, "用户名", "账号")
                     TomatoInputField(password, { password = it }, "输入应用密码", "应用密码", password = true)

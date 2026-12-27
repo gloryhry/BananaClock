@@ -24,12 +24,12 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
-fun HomeWallpaperBackdrop(key: String, imagePath: String?, modifier: Modifier = Modifier) {
+fun HomeWallpaperBackdrop(key: String, image: File?, modifier: Modifier = Modifier) {
     val c = BananaTheme.colors
     val preset = HomeWallpaperPresets.find { it.key == key }
     Box(modifier.background(c.pageBackground)) {
-        if (key.startsWith("custom:") && imagePath != null) {
-            AsyncImage(File(imagePath), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        if (key.startsWith("custom:") && image != null) {
+            AsyncImage(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         } else if (preset != null && key != "none") {
             Canvas(Modifier.matchParentSize()) {
                 drawRect(Brush.verticalGradient(preset.colors))

@@ -3,15 +3,14 @@ package com.bananaclock.app.feature.todo
 import androidx.lifecycle.ViewModel
 import com.bananaclock.app.core.util.TaskDurations
 import androidx.lifecycle.viewModelScope
-import com.bananaclock.app.data.local.dao.CustomMediaDao
 import com.bananaclock.app.data.local.dao.FuturePlanDao
-import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.data.local.entity.SubTodoItemEntity
 import com.bananaclock.app.data.local.entity.TodoCollectionEntity
 import com.bananaclock.app.data.local.entity.TodoItemEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
 import com.bananaclock.app.data.repository.GoalSaveResult
+import com.bananaclock.app.data.repository.LocalMediaResolver
 import com.bananaclock.app.data.repository.TodoRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -30,7 +29,7 @@ class TodoViewModel @Inject constructor(
     private val repository: TodoRepository,
     plans: FuturePlanDao,
     private val preferences: UserPreferencesDataStore,
-    media: CustomMediaDao,
+    media: LocalMediaResolver,
 ) : ViewModel() {
     private val sharing = SharingStarted.WhileSubscribed(5_000)
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
@@ -57,8 +56,7 @@ class TodoViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, sharing, emptyMap())
 
-    val customImages: StateFlow<List<CustomMediaAssetEntity>> = media.observeAll()
-        .map { assets -> assets.filter { it.type == "IMAGE" } }
+    val customImages = media.observeAvailable("IMAGE")
         .stateIn(viewModelScope, sharing, emptyList())
 
     val pinnedCountdown = plans.observeAll().map { entries ->

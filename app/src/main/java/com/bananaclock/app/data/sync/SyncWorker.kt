@@ -19,6 +19,9 @@ class SyncWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val settings = preferences.settings.first()
         if (!settings.autoSync || settings.webDavUrl.isBlank() || settings.webDavUsername.isBlank()) return Result.success()
-        return adapter.syncNow(settings.webDavUrl, settings.webDavUsername, settings.webDavPath).fold({ Result.success() }, { Result.retry() })
+        return adapter.syncNow(settings.webDavUrl, settings.webDavUsername, settings.webDavPath).fold(
+            onSuccess = { Result.success() },
+            onFailure = { error -> if (error is WebDavConfigurationException) Result.success() else Result.retry() },
+        )
     }
 }
