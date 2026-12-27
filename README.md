@@ -94,7 +94,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 | `RECEIVE_BOOT_COMPLETED` | 设备重启后自动恢复待办提醒与定时锁机调度 |
 | `PACKAGE_USAGE_STATS` | 学霸模式下仅在本机识别当前前台应用（可选） |
 | `SYSTEM_ALERT_WINDOW` | 学霸模式下弹出锁机提醒遮罩（可选） |
-| `INTERNET` | 仅用于用户主动配置的 WebDAV 数据同步 |
+| `INTERNET` | 用户配置的 WebDAV 同步，以及从官方 GitHub Releases 检查/下载应用更新（自动检查默认关闭） |
 
 ### 快速上手
 1. 在「**待办**」页点击右上角新增待办，选择类型、计时模式、时长或重复规则。

@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 class FocusTimerViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     media: CustomMediaDao,
-    subTodos: SubTodoDao,
+    private val subTodos: SubTodoDao,
     private val todoRepository: TodoRepository,
     private val preferences: UserPreferencesDataStore,
     private val lockPolicy: LockPolicyStore,
@@ -44,6 +44,8 @@ class FocusTimerViewModel @Inject constructor(
     val settings = preferences.settings.stateIn(viewModelScope, sharing, UserSettings())
     // The UI keys this flow by the unique session, not by ticks or a mutable title.
     fun focusHistory(parentId: String, recordId: String) = todoRepository.focusHistory(parentId, recordId)
+    fun observeSubTodo(parentId: String, childId: String) = subTodos.observeAllActive()
+        .map { rows -> rows.firstOrNull { it.id == childId && it.todoId == parentId } }
 
     val summarySubTodo: StateFlow<SubTodoItemEntity?> = combine(
         state.map { it.completedSummary }.distinctUntilChanged(), subTodos.observeAllActive(),

@@ -193,7 +193,7 @@ private fun CollectionBoardCard(
                                     "NO_TIMER" -> "不计时"
                                     else -> "${task.defaultDurationMinutes} 分钟"
                                 }
-                                val elapsed = target.subTodo?.let { taskDurationText(durations.seconds(task.id, it.id)) }
+                                val elapsed = target.subTodo?.let { durations.progress(task.id, it).label() }
                                     ?: durations.progress(task).label()
                                 Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                                     Text(target.displayTitle, color = c.textPrimary, fontSize = 15.sp,

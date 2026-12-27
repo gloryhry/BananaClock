@@ -264,12 +264,14 @@ private fun LiveTaskProgress(parentId: String, state: TimerState, viewModel: Foc
         viewModel.focusHistory(parentId, state.focusRecordId)
     }.collectAsStateWithLifecycle(initialValue = null).value ?: return
     val (task, durations) = history
+    val child = state.subTodoId?.let { id ->
+        viewModel.observeSubTodo(parentId, id).collectAsStateWithLifecycle(initialValue = null).value
+    }
     val progress = durations.progress(task, state.elapsedSeconds)
     val parentLabel = if (state.subTodoId == null) "累计专注" else "母任务进度"
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        state.subTodoId?.let { id ->
-            val childSeconds = durations.seconds(parentId, id) + state.elapsedSeconds
-            Text("子任务累计 ${taskDurationText(childSeconds)}", fontSize = 14.sp, textAlign = TextAlign.Center)
+        child?.let {
+            Text("子任务累计 ${durations.progress(parentId, it, state.elapsedSeconds).label()}", fontSize = 14.sp, textAlign = TextAlign.Center)
         }
         Text("$parentLabel ${progress.label()}", fontSize = 14.sp, textAlign = TextAlign.Center,
             color = Color.White.copy(.94f))

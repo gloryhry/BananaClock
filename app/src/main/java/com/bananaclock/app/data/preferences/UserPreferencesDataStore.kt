@@ -46,6 +46,9 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         val flipClockShowSeconds = booleanPreferencesKey("flip_clock_show_seconds")
         val flipClockDarkTheme = booleanPreferencesKey("flip_clock_dark_theme")
         val autoSync = booleanPreferencesKey("auto_sync")
+        val updateAutoCheck = booleanPreferencesKey("update_auto_check")
+        val updateAutoDownload = booleanPreferencesKey("update_auto_download")
+        val updateLastTag = stringPreferencesKey("update_last_tag")
     }
     val settings = context.bananaPreferences.data.map(::decode)
 
@@ -79,6 +82,9 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         flipClockShowSeconds = prefs[Keys.flipClockShowSeconds] ?: false,
         flipClockDarkTheme = prefs[Keys.flipClockDarkTheme] ?: true,
         autoSync = prefs[Keys.autoSync] ?: false,
+        updateAutoCheck = prefs[Keys.updateAutoCheck] ?: false,
+        updateAutoDownload = prefs[Keys.updateAutoDownload] ?: false,
+        updateLastTag = prefs[Keys.updateLastTag] ?: "",
     )
 
     suspend fun update(transform: (UserSettings) -> UserSettings) {
@@ -114,6 +120,9 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
                 prefs[Keys.flipClockShowSeconds] = next.flipClockShowSeconds
                 prefs[Keys.flipClockDarkTheme] = next.flipClockDarkTheme
                 prefs[Keys.autoSync] = next.autoSync
+                prefs[Keys.updateAutoCheck] = next.updateAutoCheck
+                prefs[Keys.updateAutoDownload] = next.updateAutoDownload
+                prefs[Keys.updateLastTag] = next.updateLastTag
             }
         }
     }
@@ -149,4 +158,7 @@ data class UserSettings(
     val flipClockPrimaryMode: String = "POMODORO",
     val flipClockShowSeconds: Boolean = false,
     val flipClockDarkTheme: Boolean = true,
+    val updateAutoCheck: Boolean = false,
+    val updateAutoDownload: Boolean = false,
+    val updateLastTag: String = "",
 )

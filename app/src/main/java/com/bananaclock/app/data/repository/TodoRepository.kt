@@ -91,7 +91,9 @@ class TodoRepository @Inject constructor(
         saveTodo(TodoItemEntity(title = title, type = type, timingMode = timingMode, defaultDurationMinutes = durationMinutes))
     }
 
-    suspend fun saveTodo(item: TodoItemEntity, children: List<SubTodoItemEntity>? = null) {
+    suspend fun saveTodo(
+        item: TodoItemEntity, children: List<SubTodoItemEntity>? = null, goalEditedChildIds: Set<String> = emptySet(),
+    ) {
         if (item.title.isBlank() || item.isDeleted) return
         changeTask(item.id) { current, now ->
             // getById excludes tombstones. An editor left open during a deletion must not revive one.
@@ -125,7 +127,7 @@ class TodoRepository @Inject constructor(
             )
             todos.upsert(saved)
             if (children != null) {
-                syncChildren(item.id, children, now)
+                syncChildren(item.id, children, now, goalEditedChildIds)
                 reconcileParentCompletion(saved, now)
             }
         }
@@ -206,7 +208,9 @@ class TodoRepository @Inject constructor(
     }
 
     /** null children means untouched; an explicit list is the complete ordered editor snapshot. */
-    private suspend fun syncChildren(parentId: String, incoming: List<SubTodoItemEntity>, now: Long) {
+    private suspend fun syncChildren(
+        parentId: String, incoming: List<SubTodoItemEntity>, now: Long, goalEditedChildIds: Set<String> = emptySet(),
+    ) {
         val existing = children.getAllRaw().associateBy { it.id }
         val desired = incoming.asSequence()
             .filter { !it.isDeleted && it.title.isNotBlank() }
@@ -217,6 +221,7 @@ class TodoRepository @Inject constructor(
                 row.copy(
                     todoId = parentId, title = row.title.trim(), sortOrder = index,
                     isCompleted = if (old != null && old.updatedAt > row.updatedAt) old.isCompleted else row.isCompleted,
+                    goalTargetMinutes = if (old != null && row.id !in goalEditedChildIds) old.goalTargetMinutes else row.goalTargetMinutes,
                     updatedAt = old?.updatedAt ?: now,
                 )
             }.associateBy { it.id }
@@ -226,12 +231,14 @@ class TodoRepository @Inject constructor(
         if (changed.isNotEmpty()) children.upsertAll(changed)
     }
 
-    suspend fun saveSubTodo(item: SubTodoItemEntity) {
+    suspend fun saveSubTodo(item: SubTodoItemEntity, updateGoal: Boolean = false) {
         if (item.title.isBlank() || item.isDeleted) return
         changeChild(item) { old, now ->
-            children.upsert(item.copy(
+            val current = old ?: return@changeChild
+            children.upsert(current.copy(
                 title = item.title.trim(), updatedAt = now,
-                isCompleted = if (old != null && old.updatedAt > item.updatedAt) old.isCompleted else item.isCompleted,
+                isCompleted = current.isCompleted,
+                goalTargetMinutes = if (updateGoal) item.goalTargetMinutes else current.goalTargetMinutes,
             ))
         }
     }

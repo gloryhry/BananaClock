@@ -35,6 +35,7 @@ data class TodoItemEntity(
 data class SubTodoItemEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(), val todoId: String, val title: String,
     val isCompleted: Boolean = false, val sortOrder: Int = 0, val updatedAt: Long = System.currentTimeMillis(), val isDeleted: Boolean = false,
+    val goalTargetMinutes: Int? = null,
 )
 
 @Serializable

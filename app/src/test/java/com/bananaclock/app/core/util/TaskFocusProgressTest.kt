@@ -7,6 +7,7 @@ import org.junit.Test
 
 class TaskFocusProgressTest {
     private val task = TodoItemEntity(id = "p", title = "阅读", type = "GOAL", goalTargetMinutes = 1800)
+    private val child = com.bananaclock.app.data.local.entity.SubTodoItemEntity(id = "c", todoId = "p", title = "听力")
 
     @Test fun chooseUnitsAndRoundOnlyOnce() {
         mapOf(0L to "0秒", 45L to "45秒", 59L to "59秒", 60L to "1分钟", 750L to "12.5分钟",
@@ -37,6 +38,27 @@ class TaskFocusProgressTest {
         assertTrue(saved.progress(newGoal).reached)
         assertEquals(61L, saved.progress(newGoal.copy(habitGoalEnabled = false)).seconds)
         assertEquals(0L, history.progress(task.copy(id = "next")).seconds)
+    }
+
+    @Test fun subtaskGoalsUseOnlyTheirOwnRecordedSecondsAndExactTarget() {
+        val durations = TaskDurations.from(listOf(
+            TaskDurationRow("p", "c", 3599), TaskDurationRow("p", null, 30),
+            TaskDurationRow("other", "c", 600),
+        ))
+        assertEquals("1小时 / 1小时 · 还差 1秒", durations.progress("p", child.copy(goalTargetMinutes = 60)).label())
+        assertEquals("1小时 / 1小时 · 目标达成", durations.progress("p", child.copy(goalTargetMinutes = 60), 1).label())
+        assertEquals("1小时 / 1小时 · 目标达成", durations.progress("p", child.copy(goalTargetMinutes = 60), 2).label())
+        assertEquals("1小时", durations.progress("p", child).label())
+        assertEquals("0秒", durations.progress("missing", child).label())
+    }
+
+    @Test fun subtaskGoalInputCanClearAndRejectsInvalidOrOutOfRangeValues() {
+        assertEquals(SubTodoGoalInput.Clear, parseSubTodoGoalInput("  "))
+        assertEquals(SubTodoGoalInput.Value(90), parseSubTodoGoalInput(" 90 "))
+        assertEquals(SubTodoGoalInput.Value(MAX_SUB_TODO_GOAL_MINUTES), parseSubTodoGoalInput("6000000"))
+        for (input in listOf("0", "-1", "1.5", "6000001", "not a number")) {
+            assertEquals(input, SubTodoGoalInput.Invalid, parseSubTodoGoalInput(input))
+        }
     }
 
     @Test fun onlyExplicitHabitGoalsUseLegacyMinuteField() {

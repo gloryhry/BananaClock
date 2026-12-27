@@ -11,7 +11,7 @@ import com.bananaclock.app.data.local.entity.*
     entities = [TodoCollectionEntity::class, TodoItemEntity::class, SubTodoItemEntity::class, FocusRecordEntity::class,
         LockScheduleEntity::class, FuturePlanEntity::class, SleepCheckinEntity::class, AchievementUnlockEntity::class,
         StudyRoomEntity::class, StudyRoomMemberEntity::class, CustomMediaAssetEntity::class],
-    version = 4, exportSchema = true,
+    version = 5, exportSchema = true,
 )
 abstract class BananaClockDatabase : RoomDatabase() {
     abstract fun todoCollectionDao(): TodoCollectionDao
@@ -58,5 +58,11 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE todo_items ADD COLUMN habitGoalEnabled INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sub_todo_items ADD COLUMN goalTargetMinutes INTEGER")
     }
 }

@@ -1,15 +1,23 @@
 package com.bananaclock.app.feature.settings
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import com.bananaclock.app.BuildConfig
+import com.bananaclock.app.data.update.ReleaseMetadata
+import com.bananaclock.app.data.update.UpdateRepository
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import com.bananaclock.app.data.update.UpdateWorker
 import com.bananaclock.app.core.designsystem.HomeWallpaperPresets
 import com.bananaclock.app.core.designsystem.TomatoThemePresets
 import com.bananaclock.app.data.local.dao.CustomMediaDao
@@ -72,8 +80,13 @@ class SettingsViewModel @Inject constructor(
     private val credentials: WebDavCredentialStore,
     private val mediaDao: CustomMediaDao,
     @param:ApplicationContext private val context: Context,
+    private val updates: UpdateRepository,
 ) : ViewModel() {
     val settings = preferences.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
+    private val _update = MutableStateFlow<ReleaseMetadata?>(null)
+    val update = _update
+    private val _updateBusy = MutableStateFlow(false)
+    val updateBusy = _updateBusy
     internal val media = mediaDao.observeAll().map { assets ->
         assets.map { LibraryItem(it, privateCopy(it)) }
     }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -119,6 +132,55 @@ class SettingsViewModel @Inject constructor(
             }
             save { it.copy(homeWallpaperPreset = key) }
         }
+    }
+
+    fun setUpdateAutoCheck(enabled: Boolean) = viewModelScope.launch {
+        preferences.update { it.copy(updateAutoCheck = enabled) }
+        scheduleUpdateChecks(enabled, preferences.settings.first().updateAutoDownload)
+    }
+    fun setUpdateAutoDownload(enabled: Boolean) = viewModelScope.launch {
+        preferences.update { it.copy(updateAutoDownload = enabled) }
+        scheduleUpdateChecks(preferences.settings.first().updateAutoCheck, enabled)
+    }
+
+    private fun scheduleUpdateChecks(enabled: Boolean, autoDownload: Boolean) {
+        val manager = WorkManager.getInstance(context)
+        if (!enabled) { manager.cancelUniqueWork("bananaclock-update-check"); return }
+        val request = PeriodicWorkRequestBuilder<com.bananaclock.app.data.update.UpdateWorker>(24, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (autoDownload) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
+            .build()
+        manager.enqueueUniquePeriodicWork("bananaclock-update-check", ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    fun checkForUpdate() = viewModelScope.launch {
+        if (!_updateBusy.compareAndSet(false, true)) return@launch
+        try {
+            val release = updates.latest()
+            _update.value = release.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
+            _status.value = if (_update.value == null) "当前已是最新版本" else "发现 ${release.tag}，可下载更新"
+        } catch (e: Exception) { _status.value = "检查更新失败：${e.message ?: "网络错误"}" }
+        finally { _updateBusy.value = false }
+    }
+
+    fun downloadAndInstall() = viewModelScope.launch {
+        val release = _update.value ?: return@launch
+        if (!_updateBusy.compareAndSet(false, true)) return@launch
+        try {
+            val apk = updates.download(release)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                val settingsIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(settingsIntent)
+                _status.value = "请授权本应用安装未知来源应用后，再次点击安装"
+            } else {
+                val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                _status.value = "已交由 Android 安装器确认"
+            }
+        } catch (e: Exception) { _status.value = "更新失败：${e.message ?: "未知错误"}" }
+        finally { _updateBusy.value = false }
     }
 
     fun setAutoSync(enabled: Boolean) = runTask("自动同步设置失败") {

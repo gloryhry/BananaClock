@@ -65,9 +65,11 @@ class TodoViewModel @Inject constructor(
             .minByOrNull { it.targetEpochDay }
     }.stateIn(viewModelScope, sharing, null)
 
-    fun saveTodo(item: TodoItemEntity, children: List<SubTodoItemEntity>? = null) {
+    fun saveTodo(
+        item: TodoItemEntity, children: List<SubTodoItemEntity>? = null, goalEditedChildIds: Set<String> = emptySet(),
+    ) {
         if (item.title.isBlank()) return
-        viewModelScope.launch { repository.saveTodo(item, children) }
+        viewModelScope.launch { repository.saveTodo(item, children, goalEditedChildIds) }
     }
 
     fun toggle(item: TodoItemEntity) { viewModelScope.launch { repository.toggle(item) } }
@@ -79,8 +81,8 @@ class TodoViewModel @Inject constructor(
     fun moveTodo(task: TodoItemEntity, up: Boolean) { viewModelScope.launch { repository.moveTodo(task, up) } }
 
     fun toggleSubTodo(item: SubTodoItemEntity) { viewModelScope.launch { repository.toggleSubTodo(item) } }
-    fun saveSubTodo(item: SubTodoItemEntity) {
-        if (item.title.isNotBlank()) viewModelScope.launch { repository.saveSubTodo(item) }
+    fun saveSubTodo(item: SubTodoItemEntity, updateGoal: Boolean = false) {
+        if (item.title.isNotBlank()) viewModelScope.launch { repository.saveSubTodo(item, updateGoal) }
     }
     fun deleteSubTodo(item: SubTodoItemEntity) { viewModelScope.launch { repository.deleteSubTodo(item) } }
 

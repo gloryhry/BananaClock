@@ -149,6 +149,21 @@ fun SettingsScreen(
                     Text("香蕉时钟  ·  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
                     Text("所有功能免费开放，无广告。自习室使用本地模拟数据，不连接真实同桌。")
                     Text("学霸模式依赖使用情况访问和悬浮窗权限，仅用于提醒，并非系统级强制锁机。", color = BananaTheme.colors.textSecondary)
+                    HorizontalDivider()
+                    Text("应用更新", style = MaterialTheme.typography.titleMedium)
+                    Text("从 BananaClock 官方 GitHub Releases 检查并下载；安装由 Android 系统确认。", color = BananaTheme.colors.textSecondary)
+                    SwitchRow("每日自动检查更新", settings.updateAutoCheck, viewModel::setUpdateAutoCheck)
+                    SwitchRow("仅非计费网络自动下载", settings.updateAutoDownload, viewModel::setUpdateAutoDownload)
+                    if (settings.updateLastTag.isNotBlank()) {
+                        Text("后台发现 ${settings.updateLastTag}。打开后可检查并继续安装。", color = BananaTheme.colors.accent)
+                    }
+                    val update by viewModel.update.collectAsStateWithLifecycle()
+                    val updateBusy by viewModel.updateBusy.collectAsStateWithLifecycle()
+                    TomatoSecondaryButton(if (updateBusy) "正在检查/下载…" else "检查更新", enabled = !updateBusy) { viewModel.checkForUpdate() }
+                    if (update != null) {
+                        Text("发现版本 ${update!!.tag}", color = BananaTheme.colors.accent)
+                        TomatoPrimaryButton("下载并安装", enabled = !updateBusy) { viewModel.downloadAndInstall() }
+                    }
                 }
             }
         }
