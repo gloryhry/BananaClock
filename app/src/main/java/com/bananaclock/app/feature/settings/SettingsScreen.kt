@@ -36,9 +36,13 @@ import com.bananaclock.app.BuildConfig
 import com.bananaclock.app.core.designsystem.*
 import com.bananaclock.app.core.theme.BananaTheme
 import com.bananaclock.app.data.preferences.UserSettings
+import com.bananaclock.app.data.preferences.WebDavDestination
+import com.bananaclock.app.data.preferences.webDavDestination
+import com.bananaclock.app.data.preferences.webDavRequest
 import com.bananaclock.app.feature.achievement.AchievementScreen
 import com.bananaclock.app.feature.lock.LockScreen
 import com.bananaclock.app.feature.studyroom.StudyRoomScreen
+import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -71,6 +75,8 @@ fun SettingsScreen(
     var panel by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var csv by rememberSaveable { mutableStateOf("focus") }
     var returnToAppearance by rememberSaveable { mutableStateOf(false) }
+    val exportArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(viewModel::exportArchive) }
+    val importArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(viewModel::importArchive) }
     val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(viewModel::exportJson) }
     val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(viewModel::importJson) }
     val exportCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { it?.let { uri -> viewModel.exportCsv(uri, csv) } }
@@ -105,6 +111,7 @@ fun SettingsScreen(
             TomatoToastBanner(status, Modifier.align(Alignment.BottomCenter).padding(16.dp))
         }
     }
+    TransferDialog(viewModel)
     panel?.let { sheet ->
         TomatoBottomSheet(sheet.title, { panel = null }) {
             if (status.isNotBlank()) TomatoToastBanner(status)
@@ -139,9 +146,23 @@ fun SettingsScreen(
                     }
                 }
                 Sheet.BACKUP -> {
-                    Text("JSON 备份不包含自定义图片和音频。请另存原文件，换机后重新导入并选择。",
+                    var confirmExport by rememberSaveable { mutableStateOf(false) }
+                    Text("完整备份 · ZIP", style = MaterialTheme.typography.titleMedium)
+                    Text("合并业务数据和媒体库，保留较新的编辑和删除。仅恢复可信备份；账号密码、设备偏好和播放状态不会迁移。",
                         color = BananaTheme.colors.textSecondary)
-                    TomatoPrimaryButton("导出 JSON 数据备份") { panel = null; exportJson.launch("BananaClock-backup.json") }
+                    TomatoPrimaryButton("导出完整备份（含图片和音频）") { confirmExport = true }
+                    if (confirmExport) MediaConfirmation(viewModel, onDismiss = { confirmExport = false }) {
+                        confirmExport = false
+                        panel = null
+                        exportArchive.launch("BananaClock-backup-${LocalDate.now()}.zip")
+                    }
+                    TomatoSecondaryButton("从完整备份恢复") {
+                        panel = null
+                        importArchive.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    }
+                    HorizontalDivider()
+                    Text("纯数据备份 · JSON（不含媒体）", style = MaterialTheme.typography.titleMedium)
+                    TomatoSecondaryButton("导出 JSON 数据备份") { panel = null; exportJson.launch("BananaClock-backup.json") }
                     TomatoSecondaryButton("从 JSON 数据备份合并恢复") { panel = null; importJson.launch(arrayOf("application/json", "text/*")) }
                     HorizontalDivider()
                     TomatoSegmentBar(listOf("专注记录", "待办列表"), if (csv == "focus") 0 else 1, { csv = if (it == 0) "focus" else "todo" })
@@ -227,8 +248,13 @@ private fun ProfileHome(
             TomatoSurfaceCard {
                 TomatoSettingRow(Icons.Rounded.SettingsBackupRestore, Sheet.BACKUP.title, tint = Color(0xFF29A692)) { open(Sheet.BACKUP) }
                 DividerLine()
-                TomatoSettingRow(Icons.Rounded.Sync, "WebDAV 云同步", if (settings.autoSync) "自动同步中" else null,
-                    tint = Color(0xFF6378DA)) { navigate(Page.WEBDAV) }
+                val syncStatus = when {
+                    settings.webDavSyncError.isNotBlank() -> "同步异常，点此查看"
+                    settings.webDavRequest == null -> "已暂停"
+                    settings.autoSync -> "自动同步中"
+                    else -> null
+                }
+                TomatoSettingRow(Icons.Rounded.Sync, "WebDAV 云同步", syncStatus, tint = Color(0xFF6378DA)) { navigate(Page.WEBDAV) }
             }
             TomatoSurfaceCard { TomatoSettingRow(Icons.Rounded.Info, Sheet.ABOUT.title, BuildConfig.VERSION_NAME, tint = c.textSecondary) { open(Sheet.ABOUT) } }
         }
@@ -420,6 +446,7 @@ private fun MediaLibrary(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(target.asset.displayName, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (target.file == null) "本机副本缺失，仅移除这条记录。" else "仅移除应用内的副本，设备中的原文件会保留。")
+                    Text("媒体同步会传递删除标记，但不会擦除 WebDAV 服务器上的原件。")
                     if (active) Text("首页壁纸将恢复为「纯净」。", color = c.accent)
                 }
             },
@@ -507,25 +534,99 @@ private fun SettingSlider(
 @Composable
 private fun WebDav(settings: UserSettings, vm: SettingsViewModel, back: () -> Unit) {
     var password by remember { mutableStateOf("") }
+    val target = settings.webDavDestination
+    val request = settings.webDavRequest
+    var confirmMedia by remember(target) { mutableStateOf(false) }
+    if (confirmMedia) MediaConfirmation(vm, target, onDismiss = { confirmMedia = false }) {
+        confirmMedia = false
+        vm.setMediaSync(target, enabled = true)
+    }
     Column(Modifier.fillMaxSize()) {
         TomatoHeaderBar("WebDAV 云同步", onBack = back)
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(PagePadding)) {
             TomatoSurfaceCard {
                 Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
-                    Text("请填写最终的 HTTPS 地址。同步需要服务器支持强 ETag 和条件写入，且不包含自定义图片和音频。",
+                    Text("请填写最终 HTTPS 地址。服务器须支持强 ETag 和条件写入。修改地址、账号或目录会关闭自动同步并清除媒体授权。",
                         style = MaterialTheme.typography.bodySmall, color = BananaTheme.colors.textSecondary)
                     TomatoInputField(settings.webDavUrl, vm::setWebDavUrl, "https://", "服务器 URL")
                     TomatoInputField(settings.webDavUsername, vm::setWebDavUsername, "用户名", "账号")
                     TomatoInputField(password, { password = it }, "输入应用密码", "应用密码", password = true)
                     TomatoSecondaryButton("加密保存密码", enabled = password.isNotEmpty()) { vm.savePassword(password); password = "" }
                     TomatoInputField(settings.webDavPath, vm::setWebDavPath, "/BananaClock/", "同步目录")
-                    SwitchRow("每 15 分钟自动同步", settings.autoSync, vm::setAutoSync)
+                    SwitchRow("同步图片和音频", request?.includeMedia == true) { enabled ->
+                        if (enabled) confirmMedia = true else vm.setMediaSync(target, enabled = false)
+                    }
+                    val modeHint = when (request?.includeMedia) {
+                        true -> "已授权同步原件。关闭后会暂停该目录同步，不删除远端文件。"
+                        false -> "仅同步业务数据。若目录已包含媒体，请先开启媒体同步。"
+                        null -> "此目录同步已暂停，不会降级或删除远端文件。请重新授权，或改用新的纯数据目录。"
+                    }
+                    Text(modeHint, style = MaterialTheme.typography.bodySmall, color = BananaTheme.colors.textSecondary)
+                    if (request != null) SwitchRow("每 15 分钟自动同步", settings.autoSync, vm::setAutoSync)
+                    if (settings.webDavSyncError.isNotBlank()) {
+                        Text("自动同步已暂停：${settings.webDavSyncError}。请修正后点「立即同步」重试。", color = BananaTheme.colors.danger)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TomatoSecondaryButton("测试连接", Modifier.weight(1f), onClick = vm::testWebDav)
-                        TomatoPrimaryButton("立即同步", Modifier.weight(1f), onClick = vm::syncNow)
+                        TomatoPrimaryButton("立即同步", Modifier.weight(1f), enabled = request != null) {
+                            request?.let(vm::syncNow)
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun MediaConfirmation(
+    vm: SettingsViewModel,
+    target: WebDavDestination? = null,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val summary by vm.mediaSummary.collectAsStateWithLifecycle()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (target == null) "导出完整备份？" else "允许同步媒体原件？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+                if (target != null) Text("服务器：${target.url}\n账号：${target.username}\n目录：${target.path}")
+                Text(summary ?: "正在统计媒体…", fontWeight = FontWeight.Medium)
+                Text("包含图片、音频原件和内嵌信息（如拍摄位置），应用不另加密。单个文件上限 100 MiB，去重后媒体总量上限 1 GiB。")
+                if (target == null) {
+                    Text("请妥善保管 ZIP，预留暂存空间，并选择新文件以免覆盖旧备份。")
+                } else {
+                    Text("手动和自动同步均可上传原件。HTTPS 只保护传输，不保证服务器存储加密。删除媒体后，服务器仍可能保留原件并占用空间。")
+                    Text("该目录将升级为 v2，v0.2.3 等旧版无法继续同步。请先升级其他设备。关闭媒体同步将暂停此目录，不会降级。")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = summary != null, onClick = onConfirm) { Text(if (target == null) "选择保存位置" else "同意并开启") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun TransferDialog(vm: SettingsViewModel) {
+    val progress by vm.transferProgress.collectAsStateWithLifecycle()
+    val result by vm.transferResult.collectAsStateWithLifecycle()
+    val message = progress ?: result ?: return
+    val busy = progress != null
+    AlertDialog(
+        onDismissRequest = { if (!busy) vm.dismissTransferResult() },
+        title = { Text(if (busy) "正在处理" else "操作结果") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(message)
+            }
+        },
+        confirmButton = {
+            if (busy) TextButton(onClick = vm::cancelTransfer) { Text("取消") }
+            else TextButton(onClick = vm::dismissTransferResult) { Text("知道了") }
+        },
+    )
 }

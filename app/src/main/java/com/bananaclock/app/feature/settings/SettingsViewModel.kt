@@ -3,6 +3,7 @@ package com.bananaclock.app.feature.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.core.content.FileProvider
 import com.bananaclock.app.BuildConfig
 import com.bananaclock.app.data.update.ReleaseMetadata
@@ -25,9 +26,16 @@ import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import com.bananaclock.app.data.preferences.UserPreferencesDataStore
 import com.bananaclock.app.data.preferences.UserSettings
 import com.bananaclock.app.data.preferences.WebDavCredentialStore
+import com.bananaclock.app.data.preferences.WebDavDestination
+import com.bananaclock.app.data.preferences.WebDavSyncRequest
+import com.bananaclock.app.data.preferences.webDavRequest
+import com.bananaclock.app.data.preferences.withMediaConsent
 import com.bananaclock.app.data.repository.LocalMediaResolver
 import com.bananaclock.app.data.sync.LocalBackupManager
+import com.bananaclock.app.data.sync.PortableBackupManager
 import com.bananaclock.app.data.sync.SyncWorker
+import com.bananaclock.app.data.sync.WebDavProtocol
+import com.bananaclock.app.data.sync.syncConfigured
 import com.bananaclock.app.data.sync.WebDavSyncAdapter
 import com.bananaclock.app.widget.WidgetRefreshHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -50,7 +58,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -77,6 +84,7 @@ private fun <T> File.readAudio(read: MediaMetadataRetriever.() -> T): T {
 class SettingsViewModel @Inject constructor(
     private val preferences: UserPreferencesDataStore,
     private val backup: LocalBackupManager,
+    private val portable: PortableBackupManager,
     private val webDav: WebDavSyncAdapter,
     private val credentials: WebDavCredentialStore,
     private val mediaDao: CustomMediaDao,
@@ -89,11 +97,28 @@ class SettingsViewModel @Inject constructor(
     val update = _update
     private val _updateBusy = MutableStateFlow(false)
     val updateBusy = _updateBusy
-    internal val media = mediaDao.observeAll().map { assets ->
+    private val library = mediaDao.observeAll().map { assets ->
         assets.map { LibraryItem(it, privateCopy(it)) }
-    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.flowOn(Dispatchers.IO)
+    internal val media = library.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val mediaSummary: StateFlow<String?> = library.map { items ->
+        val images = items.count { it.asset.type == "IMAGE" }
+        val audio = items.count { it.asset.type == "AUDIO" }
+        val missing = items.count { it.file == null }
+        val size = Formatter.formatFileSize(context, items.sumOf { it.file?.length() ?: 0L })
+        "本机：$images 张图片、$audio 段音频，去重前约 $size" +
+            if (missing == 0) "" else "（其中 $missing 项缺少本机副本）"
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
-    private val mediaLock = Mutex()
+    private val mediaLock get() = portable.mediaLock
+    private var transferJob: Job? = null
+    private val _transferProgress = MutableStateFlow<String?>(null)
+    val transferProgress: StateFlow<String?> = _transferProgress
+    private val _transferResult = MutableStateFlow<String?>(null)
+    val transferResult: StateFlow<String?> = _transferResult
+    fun dismissTransferResult() { _transferResult.value = null }
+    fun cancelTransfer() { transferJob?.cancel() }
+
     private var pendingRefresh: Job? = null
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing
@@ -185,8 +210,19 @@ class SettingsViewModel @Inject constructor(
         finally { _updateBusy.value = false }
     }
 
+    internal fun setMediaSync(target: WebDavDestination, enabled: Boolean) = runTask("媒体同步设置失败") {
+        if (enabled) {
+            require(target.username.isNotBlank()) { "请填写 WebDAV 账号" }
+            WebDavProtocol.buildTarget(WebDavProtocol.parseHttpsUrl(target.url), target.path)
+        }
+        save { it.withMediaConsent(target, enabled) }
+    }
+
     fun setAutoSync(enabled: Boolean) = runTask("自动同步设置失败") {
-        save { it.copy(autoSync = enabled) }
+        save {
+            check(!enabled || it.webDavRequest != null) { "请重新授权媒体同步，或改用新的纯数据目录" }
+            it.copy(autoSync = enabled)
+        }
         val manager = WorkManager.getInstance(context)
         if (enabled) manager.enqueueUniquePeriodicWork(
             "bananaclock-webdav", ExistingPeriodicWorkPolicy.UPDATE,
@@ -205,11 +241,39 @@ class SettingsViewModel @Inject constructor(
         "连接成功（HTTP $code）"
     }
 
-    fun syncNow() = runIo("同步失败") {
-        val s = preferences.settings.first()
-        val result = webDav.syncNow(s.webDavUrl, s.webDavUsername, s.webDavPath).getOrThrow()
+    internal fun syncNow(request: WebDavSyncRequest) = transfer("正在同步…", "同步失败") { progress ->
+        check(preferences.settings.first().webDavRequest == request) { "同步设置已变更，请确认后重试" }
+        val result = webDav.syncConfigured(request, progress).getOrThrow()
+        preferences.update { if (it.webDavRequest == request) it.copy(webDavSyncError = "") else it }
         refreshAfterMerge()
         result
+    }
+
+    fun exportArchive(uri: Uri) = transfer("正在准备完整备份…", "完整备份导出失败") { progress ->
+        portable.exportArchive(uri, progress)
+    }
+
+    fun importArchive(uri: Uri) = transfer("正在检查完整备份…", "完整备份恢复失败") { progress ->
+        portable.importArchive(uri, progress).also { refreshAfterMerge() }
+    }
+
+    private fun transfer(initial: String, failure: String, action: suspend ((String) -> Unit) -> String) {
+        if (transferJob?.isCompleted == false) return
+        transferJob = viewModelScope.launch {
+            _transferProgress.value = initial
+            try {
+                _transferResult.value = withContext(Dispatchers.IO) {
+                    action { _transferProgress.value = it }
+                }
+            } catch (e: CancellationException) {
+                _transferResult.value = "操作已取消。已提交的更改不会撤销；同步中断后请重试，导出中断后请检查并删除不完整的文件。"
+                throw e
+            } catch (e: Exception) {
+                _transferResult.value = "$failure：${e.message ?: "请稍后重试"}"
+            } finally {
+                _transferProgress.value = null
+            }
+        }
     }
 
     fun exportJson(uri: Uri) = runIo("导出失败") {
@@ -281,12 +345,14 @@ class SettingsViewModel @Inject constructor(
                 check(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法识别图片格式" }
                 null
             }
-            currentCoroutineContext().ensureActive()
-            // Once the insert starts, cancellation must not remove a successfully committed copy.
-            withContext(NonCancellable) {
-                mediaDao.upsert(CustomMediaAssetEntity(
-                    type = type, displayName = name, localFilePath = target.absolutePath, durationMillis = duration,
-                ))
+            mediaLock.withLock {
+                currentCoroutineContext().ensureActive()
+                // Once the insert starts, cancellation must not remove a successfully committed copy.
+                withContext(NonCancellable) {
+                    mediaDao.upsert(CustomMediaAssetEntity(
+                        type = type, displayName = name, localFilePath = target.absolutePath, durationMillis = duration,
+                    ))
+                }
             }
         } catch (e: Exception) {
             target.delete()
@@ -304,7 +370,9 @@ class SettingsViewModel @Inject constructor(
             val shared = file != null && active.any {
                 it.id != id && privateCopy(it) == file
             }
-            mediaDao.softDelete(id, maxOf(asset.updatedAt, System.currentTimeMillis()))
+            mediaDao.upsert(asset.copy(
+                isDeleted = true, localFilePath = "", updatedAt = maxOf(asset.updatedAt, System.currentTimeMillis()),
+            ))
             when {
                 file != null && !shared && !file.delete() && file.exists() -> "已移除记录，但未能清理本地副本"
                 else -> "已从媒体库移除，原文件未改动"

@@ -10,6 +10,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.bananaclock.app.data.local.BananaClockDatabase
 import kotlinx.serialization.json.Json
 import java.io.OutputStream
+import java.io.ByteArrayOutputStream
+import com.bananaclock.app.data.local.entity.CustomMediaAssetEntity
 import javax.inject.Inject
 import javax.inject.Singleton
 import com.bananaclock.app.service.LockScheduleCoordinator
@@ -36,7 +38,7 @@ class LocalBackupManager @Inject constructor(
 
     /** Import a v1 JSON backup atomically; legacy media paths are ignored and left local-only. */
     suspend fun importJson(input: String, merge: Boolean = true): SnapshotApplyResult {
-        require(input.length <= 30_000_000) { "备份文件过大" }
+        require(input.length <= MAX_MANIFEST_BYTES) { "备份文件过大" }
         val incoming = json.decodeFromString<SyncSnapshot>(input)
         require(incoming.schemaVersion in 1..1) { "暂不支持此备份版本" }
         return applySnapshot(incoming, merge)
@@ -45,7 +47,23 @@ class LocalBackupManager @Inject constructor(
     /** Re-reads Room inside the same transaction that merges and applies an incoming WebDAV snapshot. */
     suspend fun mergeRemote(incoming: SyncSnapshot?): SnapshotApplyResult = applySnapshot(incoming, merge = true)
 
-    private suspend fun applySnapshot(incoming: SyncSnapshot?, merge: Boolean): SnapshotApplyResult {
+    internal suspend fun readForMedia() = database.withTransaction {
+        readSnapshotInTransaction() to database.customMediaDao().getAllRaw()
+    }
+
+    internal suspend fun mergePortable(
+        incoming: SyncSnapshot,
+        expected: List<CustomMediaAssetEntity>,
+        installed: List<CustomMediaAssetEntity>,
+    ) = applySnapshot(incoming, merge = true) {
+        val dao = database.customMediaDao()
+        if (dao.getAllRaw().associateBy { it.id } != expected.associateBy { it.id }) throw MediaChangedException()
+        dao.upsertAll(installed)
+    }
+
+    private suspend fun applySnapshot(
+        incoming: SyncSnapshot?, merge: Boolean, writeMedia: suspend () -> Unit = {},
+    ): SnapshotApplyResult {
         val (result, changedScheduleIds) = database.withTransaction {
             val current = readSnapshotInTransaction()
             val safeIncoming = incoming?.copy(mediaAssets = emptyList())
@@ -55,6 +73,7 @@ class LocalBackupManager @Inject constructor(
                 else -> safeIncoming
             }
             writeSnapshotInTransaction(merged)
+            writeMedia()
             val before = current.lockSchedules.associateBy { it.id }
             val after = merged.lockSchedules.associateBy { it.id }
             val changed = (before.keys + after.keys).filterTo(mutableSetOf()) { before[it] != after[it] }
@@ -102,7 +121,11 @@ class LocalBackupManager @Inject constructor(
         database.studyRoomMemberDao().upsertAll(snapshot.studyRoomMembers)
     }
 
-    suspend fun read(uri: Uri): String = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("无法读取备份文件")
+    suspend fun read(uri: Uri): String = context.contentResolver.openInputStream(uri)?.use { input ->
+        val output = ByteArrayOutputStream()
+        copyBounded(input, output, MAX_MANIFEST_BYTES.toLong())
+        output.toString(Charsets.UTF_8.name())
+    } ?: error("无法读取备份文件")
     suspend fun write(uri: Uri, block: suspend (OutputStream) -> Unit) { val output = context.contentResolver.openOutputStream(uri) ?: error("无法写入备份文件"); block(output) }
 
     suspend fun exportCsv(type: String, output: OutputStream) {

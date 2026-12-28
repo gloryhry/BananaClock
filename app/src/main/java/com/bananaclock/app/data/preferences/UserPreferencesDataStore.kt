@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
 
 private val Context.bananaPreferences by preferencesDataStore(name = "banana_preferences")
 
@@ -34,6 +35,8 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         val webDavUrl = stringPreferencesKey("webdav_url")
         val webDavUsername = stringPreferencesKey("webdav_username")
         val webDavPath = stringPreferencesKey("webdav_path")
+        val webDavMediaConsent = stringPreferencesKey("webdav_media_consent")
+        val webDavSyncError = stringPreferencesKey("webdav_sync_error")
         val homeWallpaperPreset = stringPreferencesKey("home_wallpaper_preset")
         val cardOpacity = intPreferencesKey("card_opacity")
         val todoViewMode = stringPreferencesKey("todo_view_mode")
@@ -70,6 +73,8 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
         webDavUrl = prefs[Keys.webDavUrl] ?: "",
         webDavUsername = prefs[Keys.webDavUsername] ?: "",
         webDavPath = prefs[Keys.webDavPath] ?: "/BananaClock/",
+        webDavMediaConsent = prefs[Keys.webDavMediaConsent],
+        webDavSyncError = prefs[Keys.webDavSyncError].orEmpty(),
         homeWallpaperPreset = prefs[Keys.homeWallpaperPreset] ?: "none",
         cardOpacity = prefs[Keys.cardOpacity] ?: 96,
         todoViewMode = prefs[Keys.todoViewMode] ?: "CARD",
@@ -90,7 +95,7 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
     suspend fun update(transform: (UserSettings) -> UserSettings) {
         context.bananaPreferences.edit { prefs ->
             val current = decode(prefs)
-            transform(current).also { next ->
+            current.validateWebDavChange(transform(current)).also { next ->
                 prefs[Keys.darkTheme] = next.darkTheme
                 prefs[Keys.themeMode] = next.themeMode
                 prefs[Keys.themePalette] = next.themePalette
@@ -108,6 +113,9 @@ class UserPreferencesDataStore @Inject constructor(@param:ApplicationContext pri
                 prefs[Keys.webDavUrl] = next.webDavUrl
                 prefs[Keys.webDavUsername] = next.webDavUsername
                 prefs[Keys.webDavPath] = next.webDavPath
+                if (next.webDavMediaConsent == null) prefs.remove(Keys.webDavMediaConsent)
+                else prefs[Keys.webDavMediaConsent] = next.webDavMediaConsent
+                prefs[Keys.webDavSyncError] = next.webDavSyncError
                 prefs[Keys.homeWallpaperPreset] = next.homeWallpaperPreset
                 prefs[Keys.cardOpacity] = next.cardOpacity.coerceIn(70, 100)
                 prefs[Keys.todoViewMode] = next.todoViewMode
@@ -146,6 +154,8 @@ data class UserSettings(
     val webDavUrl: String = "",
     val webDavUsername: String = "",
     val webDavPath: String = "/BananaClock/",
+    internal val webDavMediaConsent: String? = null,
+    val webDavSyncError: String = "",
     val autoSync: Boolean = false,
     val homeWallpaperPreset: String = "none",
     val cardOpacity: Int = 96,
@@ -162,3 +172,42 @@ data class UserSettings(
     val updateAutoDownload: Boolean = false,
     val updateLastTag: String = "",
 )
+
+internal data class WebDavDestination(val url: String, val username: String, val path: String) {
+    // JSON array boundaries keep arbitrary usernames and directory names unambiguous.
+    val consentKey get() = Json.encodeToString(listOf(url, username, path))
+}
+
+internal data class WebDavSyncRequest(val destination: WebDavDestination, val includeMedia: Boolean)
+
+internal val UserSettings.webDavDestination get() = WebDavDestination(webDavUrl, webDavUsername, webDavPath)
+
+// No preference on upgrade means v1. Revoked or unrecognised consent must never fall back to v1.
+internal val UserSettings.webDavRequest: WebDavSyncRequest?
+    get() {
+        val target = webDavDestination
+        return when (webDavMediaConsent) {
+            null -> WebDavSyncRequest(target, includeMedia = false)
+            target.consentKey -> WebDavSyncRequest(target, includeMedia = true)
+            else -> null
+        }
+    }
+
+internal val UserSettings.backgroundWebDavRequest: WebDavSyncRequest?
+    get() = if (autoSync && webDavSyncError.isEmpty() && webDavUrl.isNotBlank() && webDavUsername.isNotBlank()) {
+        webDavRequest
+    } else null
+
+internal fun UserSettings.withMediaConsent(target: WebDavDestination, enabled: Boolean): UserSettings {
+    check(target == webDavDestination) { "同步目标已变更，请重新确认" }
+    return copy(
+        webDavMediaConsent = if (enabled) target.consentKey else "paused",
+        autoSync = enabled && autoSync,
+        webDavSyncError = "",
+    )
+}
+
+// Revoke in the same DataStore transaction as the edit, even if the user later retypes the old target.
+internal fun UserSettings.validateWebDavChange(next: UserSettings): UserSettings =
+    if (webDavDestination == next.webDavDestination) next
+    else next.copy(autoSync = false, webDavMediaConsent = null, webDavSyncError = "")

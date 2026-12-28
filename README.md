@@ -56,9 +56,8 @@
 ### 8. 个性化与数据同步
 - 支持**跟随系统 / 浅色 / 深色**主题模式、多套主题配色、自定义首页壁纸（含本地导入）与卡片透明度。
 - 支持**午夜模式**（可设置 03:00 / 04:00 / 05:00 作为新一天起点，方便夜猫子统计）。
-- 支持**本地数据备份**：导出/合并恢复 JSON 数据备份，导出专注记录或待办列表为 CSV。
-- JSON 备份与 WebDAV 同步均**不包含自定义图片或音频文件**，也不会覆盖本机媒体库。请另存原文件，换机后在「我的 → 本地媒体库」重新导入并重新选择；旧备份中的媒体路径记录会跳过，缺失文件使用内置背景或不播放自定义音频。
-- 支持 **HTTPS WebDAV 同步**，服务器须支持强 ETag 与 HTTP 条件写入；应用密码通过 Android Keystore 加密后存储在本地。HTTP、无强 ETag 或重定向地址不会用于同步。
+- 支持**本地完整备份**（ZIP，含自定义图片和音频）及纯数据备份（JSON），也可导出专注记录或待办列表为 CSV。
+- 支持 **HTTPS WebDAV 同步**（默认仅同步数据，媒体须单独授权）。服务器须支持强 ETag 与 HTTP 条件写入；应用密码通过 Android Keystore 加密后存储在本地。HTTP、无强 ETag 或重定向地址不会用于同步。
 
 ---
 
@@ -103,7 +102,17 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 3. 在「**待办集**」中将任务分组，点击「**连续专注**」按顺序推进多个待办。
 4. 在桌面长按添加 BananaClock 桌面小组件，直达待办勾选、快捷专注与数据概览。
 5. 如需定时锁机与白名单，前往「**我的 → 学霸模式**」按提示开启使用情况访问与悬浮窗权限后使用。
-6. 建议定期在「**我的 → 本地备份与导出**」导出 JSON 数据备份（不含自定义媒体文件），或配置支持 HTTPS 条件写入的 WebDAV 自动同步。
+6. 定期在「**我的 → 本地备份与导出**」导出完整备份，或在「**我的 → WebDAV 云同步**」配置同步。
+
+### 换机与媒体备份
+
+- **用一个 ZIP 换机**：在旧设备导出完整备份，安全传送 ZIP，在新设备选择「从完整备份恢复」。只导入可信来源的文件。JSON 仍可合并恢复业务数据，但不含媒体原件；旧版本的本地路径记录会被跳过，不能凭路径找回原件。
+- **用 WebDAV 换机**：先升级所有设备。在旧设备填写最终 HTTPS 地址、账号和目录，保存应用密码，确认开启「同步图片和音频」并立即同步。完成后，在新设备为同一目标单独授权并同步。已有自动同步升级后仍用纯数据模式（v1），不会自动上传原件。开启媒体同步会将该目录的唯一快照升级至 v2，v0.2.3 等旧版不能继续同步；未授权设备遇到 v2 会暂停，不会覆盖为 v1。
+- **更改或关闭同步**：修改服务器、账号或目录会清除媒体授权并关闭自动同步。关闭媒体同步会暂停该目录同步，不会降级或删除远端文件；如需纯数据同步，请另选目录。自动同步因配置或校验错误暂停时，按页面提示修正后点「立即同步」重试。
+- **合并范围**：按记录合并业务数据和媒体库，保留较新的编辑和删除，不会整机覆盖。随待办集保存的自定义封面会恢复；首页壁纸和专注音频需在新设备重新选择。账号密码、系统权限、设备偏好和正在播放的会话不随备份迁移。
+- **容量与失败**：单个媒体文件最多 100 MiB，每份 ZIP 或合并后的同步快照最多 1 GiB 媒体（按内容去重、未压缩计算）。请预留暂存空间。超限或必需原件缺失且无法补齐时，操作会报错，不会跳过后显示成功。同步中断时远端可能已收到部分文件或更新，请重试同步。
+
+**隐私提醒**：ZIP 和 WebDAV 媒体同步包含原始图片、音频及内嵌信息（如拍摄位置），应用不另加密。HTTPS 只保护传输，不保证服务器存储加密。从媒体库删除会同步删除标记，但不会擦除服务器上的原件，历史文件可能继续占用空间。
 
 ---
 
@@ -153,6 +162,9 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
    # 运行全部本地单元测试
    ./gradlew testDebugUnitTest
 
+   # 运行 Android 设备测试（包含隔离数据库的 ZIP 换机恢复）
+   ./gradlew :app:connectedDebugAndroidTest
+
    # 构建 Debug APK
    ./gradlew assembleDebug
 
@@ -183,7 +195,7 @@ BananaClock/
 │   └── release.yml                     # tag v*.*.* 自动构建与发布多架构 APK
 ├── app/
 │   ├── build.gradle.kts                # 应用配置、ABI 分包、签名与依赖
-│   ├── schemas/                        # Room 导出的数据库 Schema（1.json, 2.json）
+│   ├── schemas/                        # Room 导出的数据库 Schema（1.json 至 6.json）
 │   └── src/
 │       ├── main/
 │       │   ├── AndroidManifest.xml
@@ -207,8 +219,17 @@ BananaClock/
 └── README.md
 ```
 
+### 媒体同步集成测试
+
+常规设备测试不访问外部服务。若要运行可选的真实 WebDAV 测试，请使用独立 Android 模拟器，在宿主机 `127.0.0.1:18443` 启动仅用于测试、允许匿名读写的 HTTPS WebDAV 空目录，证书的 IP SAN 需包含模拟器访问宿主机的地址 `10.0.2.2`。通过以下命令传入测试服务的 DER 公钥证书（不是私钥）。测试客户端只信任指定证书并校验主机名；应用本身的证书策略不变。测试会创建随机子目录，结束后停止服务并清理测试目录。未传参数时仅跳过此项。
+
+```bash
+cert=$(base64 -w0 cert.der | tr '+/' '-_' | tr -d '=')
+./gradlew :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.mediaDavCertificate=$cert"
+```
+
 ### 数据库 Schema 与迁移
-- Room 当前数据库版本为 `2`（`BananaClockDatabase`），已开启 `exportSchema = true`，Schema 文件自动输出至 `app/schemas/com.bananaclock.app.data.local.BananaClockDatabase/`。
+- 媒体备份和同步使用的 v2 是传输格式，不是数据库版本。Room 当前数据库版本为 `6`（`BananaClockDatabase`），已开启 `exportSchema = true`，Schema 文件自动输出至 `app/schemas/com.bananaclock.app.data.local.BananaClockDatabase/`。
 - 修改实体结构时，请递增 `@Database(version = ...)`、编写对应的 `Migration`（参考现有的 `MIGRATION_1_2`），并一并提交新生成的 Schema JSON 文件。
 
 ### 自动构建与发版（GitHub Actions）
